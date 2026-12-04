@@ -1,21 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Check,
+  Copy,
+  Download,
   Maximize2,
   Minimize2,
   Minus,
+  PanelLeftClose,
+  PanelRightClose,
   Pin,
   PinOff,
   RefreshCw,
   Settings,
 } from "lucide-react";
 import {
+  type AvailableUpdate,
+  checkForAppUpdate,
+  dockToEdge,
   fetchAllUsage,
   getSettings,
   hideToTray,
+  installAppUpdate,
   isTauriRuntime,
   refreshProviderToken,
   saveSettings,
   setAlwaysOnTop,
+  setEdgePeek,
   setWindowSize,
   subscribeTrayEvents,
 } from "./api/tauri";
@@ -23,11 +33,13 @@ import { ProviderRow } from "./components/ProviderRow";
 import { ServiceApiSection } from "./components/ServiceApiSection";
 import { SettingsPanel } from "./components/SettingsPanel";
 import {
+  APP_VERSION,
   type AppSettings,
   DEFAULT_SETTINGS,
   type UsageDashboard,
 } from "./types";
 import {
+  buildClipboardSummary,
   formatCompactKrw,
   formatRelativeTime,
   formatTokens,
@@ -36,8 +48,8 @@ import {
   getThresholdTone,
 } from "./utils/format";
 
-const FULL_WIDTH = 344;
-const COMPACT_WIDTH = 292;
+const FULL_WIDTH = 368;
+const COMPACT_WIDTH = 316;
 const COMPACT_HEIGHT = 44;
 
 export default function App() {
@@ -51,23 +63,20 @@ export default function App() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [refreshingTokenId, setRefreshingTokenId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // Auto-updater state
+  const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdate | null>(null);
+  const [updatingPct, setUpdatingPct] = useState<number | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
+
+  // Wall edge auto-hide peek state
+  const [isPeeking, setIsPeeking] = useState(false);
+  const lastFullHeightRef = useRef<number>(470);
+  const peekTimerRef = useRef<number | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const inTauri = isTauriRuntime();
-
-  const handleRefreshToken = useCallback(async (providerId: string) => {
-    setRefreshingTokenId(providerId);
-    setErrorMsg(null);
-    try {
-      const data = await refreshProviderToken(providerId);
-      setDashboard(data);
-      setNowMs(Date.now());
-    } catch (e) {
-      setErrorMsg(String(e));
-    } finally {
-      setRefreshingTokenId(null);
-    }
-  }, []);
 
   const loadUsage = useCallback(async (force = false) => {
     setRefreshing(true);
@@ -84,6 +93,51 @@ export default function App() {
     }
   }, []);
 
+  const handleRefreshToken = useCallback(async (providerId: string) => {
+    setRefreshingTokenId(providerId);
+    setErrorMsg(null);
+    try {
+      const data = await refreshProviderToken(providerId);
+      setDashboard(data);
+      setNowMs(Date.now());
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setRefreshingTokenId(null);
+    }
+  }, []);
+
+  const runUpdateCheck = useCallback(async (): Promise<string> => {
+    if (!inTauri) {
+      return `현재 최신 버전(v${APP_VERSION})입니다.`;
+    }
+    try {
+      const found = await checkForAppUpdate();
+      if (found) {
+        setAvailableUpdate(found);
+        return `새 버전 v${found.version} 업데이트가 있습니다!`;
+      }
+      setAvailableUpdate(null);
+      return `최신 버전(v${APP_VERSION})을 사용 중입니다.`;
+    } catch (e) {
+      return `업데이트 확인 오류: ${String(e)}`;
+    }
+  }, [inTauri]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!availableUpdate || isUpdating) return;
+    setIsUpdating(true);
+    setUpdatingPct(0);
+    setErrorMsg(null);
+    try {
+      await installAppUpdate(availableUpdate, (pct) => setUpdatingPct(pct));
+    } catch (e) {
+      setIsUpdating(false);
+      setUpdatingPct(null);
+      setErrorMsg(`업데이트 설치 실패: ${String(e)}`);
+    }
+  }, [availableUpdate, isUpdating]);
+
   // Initial load: settings first, then usage
   useEffect(() => {
     let active = true;
@@ -93,7 +147,7 @@ export default function App() {
         if (!active) return;
         setSettings(s);
       } catch {
-        // Use defaults
+        // Defaults
       }
       if (active) {
         await loadUsage(false);
@@ -103,6 +157,21 @@ export default function App() {
       active = false;
     };
   }, [loadUsage]);
+
+  // Automatic update check: 5s after startup + every 6 hours
+  useEffect(() => {
+    if (!inTauri) return;
+    const initTimer = window.setTimeout(() => {
+      void runUpdateCheck();
+    }, 5_000);
+    const periodic = window.setInterval(() => {
+      void runUpdateCheck();
+    }, 6 * 3600 * 1000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(periodic);
+    };
+  }, [inTauri, runUpdateCheck]);
 
   // Auto-poll usage
   useEffect(() => {
@@ -125,17 +194,37 @@ export default function App() {
     void subscribeTrayEvents(
       () => void loadUsage(true),
       (updated) => setSettings(updated),
+      () => void runUpdateCheck(),
     ).then((fn) => {
       unlisten = fn;
     });
     return () => {
       if (unlisten) unlisten();
     };
-  }, [loadUsage]);
+  }, [loadUsage, runUpdateCheck]);
+
+  // Exit peek mode automatically when settings open or edgeAutoHide is disabled
+  useEffect(() => {
+    if (!settings.edgeAutoHide || showSettings) {
+      if (peekTimerRef.current) {
+        window.clearTimeout(peekTimerRef.current);
+        peekTimerRef.current = null;
+      }
+      if (isPeeking) {
+        setIsPeeking(false);
+        const w = settings.compactMode && !showSettings ? COMPACT_WIDTH : FULL_WIDTH;
+        const h =
+          settings.compactMode && !showSettings
+            ? COMPACT_HEIGHT
+            : lastFullHeightRef.current;
+        void setEdgePeek(false, w, h);
+      }
+    }
+  }, [settings.edgeAutoHide, settings.compactMode, showSettings, isPeeking]);
 
   // Dynamically fit the frameless Tauri window to the rendered card size
   useEffect(() => {
-    if (!inTauri) return;
+    if (!inTauri || isPeeking) return;
     if (settings.compactMode && !showSettings) {
       void setWindowSize(COMPACT_WIDTH, COMPACT_HEIGHT);
       return;
@@ -145,7 +234,8 @@ export default function App() {
 
     const syncSize = () => {
       const rect = node.getBoundingClientRect();
-      const targetHeight = Math.min(640, Math.max(120, Math.ceil(rect.height) + 2));
+      const targetHeight = Math.min(660, Math.max(120, Math.ceil(rect.height) + 2));
+      lastFullHeightRef.current = targetHeight;
       void setWindowSize(FULL_WIDTH, targetHeight);
     };
 
@@ -153,7 +243,69 @@ export default function App() {
     const observer = new ResizeObserver(() => syncSize());
     observer.observe(node);
     return () => observer.disconnect();
-  }, [inTauri, settings.compactMode, showSettings, dashboard, expandedId, serviceCollapsed]);
+  }, [
+    inTauri,
+    isPeeking,
+    settings.compactMode,
+    showSettings,
+    dashboard,
+    expandedId,
+    serviceCollapsed,
+    availableUpdate,
+  ]);
+
+  // Focused keyboard shortcuts (R refresh, M compact mode, Esc hide)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "Escape") {
+        if (showSettings) {
+          setShowSettings(false);
+        } else {
+          void hideToTray();
+        }
+      } else if ((e.key === "r" || e.key === "R") && !e.ctrlKey && !e.metaKey) {
+        void loadUsage(true);
+      } else if ((e.key === "m" || e.key === "M") && !e.ctrlKey && !e.metaKey && !showSettings) {
+        void handleToggleCompact();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  function handleMouseLeaveViewport() {
+    if (
+      !inTauri ||
+      !settings.edgeAutoHide ||
+      showSettings ||
+      isPeeking ||
+      (settings.dockedEdge !== "left" && settings.dockedEdge !== "right")
+    ) {
+      return;
+    }
+    if (peekTimerRef.current) window.clearTimeout(peekTimerRef.current);
+    peekTimerRef.current = window.setTimeout(() => {
+      setIsPeeking(true);
+      const w = settings.compactMode ? COMPACT_WIDTH : FULL_WIDTH;
+      const h = settings.compactMode ? COMPACT_HEIGHT : lastFullHeightRef.current;
+      void setEdgePeek(true, w, h);
+    }, 450);
+  }
+
+  function handleMouseEnterViewport() {
+    if (peekTimerRef.current) {
+      window.clearTimeout(peekTimerRef.current);
+      peekTimerRef.current = null;
+    }
+    if (isPeeking) {
+      setIsPeeking(false);
+      const w = settings.compactMode ? COMPACT_WIDTH : FULL_WIDTH;
+      const h = settings.compactMode ? COMPACT_HEIGHT : lastFullHeightRef.current;
+      void setEdgePeek(false, w, h);
+    }
+  }
 
   async function handleTogglePin() {
     const next = !settings.alwaysOnTop;
@@ -161,7 +313,6 @@ export default function App() {
     try {
       await setAlwaysOnTop(next);
     } catch {
-      // Revert if OS call failed
       setSettings((prev) => ({ ...prev, alwaysOnTop: !next }));
     }
   }
@@ -179,17 +330,59 @@ export default function App() {
     }
   }
 
+  async function handleToggleWallAutoHide() {
+    const turningOn = !settings.edgeAutoHide;
+    let base = settings;
+    if (turningOn && settings.dockedEdge === "none") {
+      try {
+        base = await dockToEdge("right");
+      } catch {
+        // Keep current
+      }
+    }
+    const next: AppSettings = {
+      ...base,
+      edgeAutoHide: turningOn,
+      snapToEdges: turningOn ? true : base.snapToEdges,
+    };
+    setSettings(next);
+    try {
+      await saveSettings(next);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function handleCopySummary() {
+    if (!dashboard) return;
+    try {
+      const text = buildClipboardSummary(dashboard, settings.displayMode);
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard denied
+    }
+  }
+
   async function handleSaveSettings(next: AppSettings) {
     const saved = await saveSettings(next);
     setSettings(saved);
     await loadUsage(true);
   }
 
-  // Overall health indicator dot
+  const allProviders = dashboard?.providers ?? [];
+  const visibleProviders = (() => {
+    if (!settings.hideUnconfigured) return allProviders;
+    const active = allProviders.filter(
+      (p) => p.status !== "not_configured" || p.windows.length > 0 || p.todayTokens > 0,
+    );
+    return active.length > 0 ? active : allProviders;
+  })();
+
   const overallTone = (() => {
-    if (!dashboard) return "ok";
     let worst: "ok" | "warn" | "critical" = "ok";
-    for (const p of dashboard.providers) {
+    for (const p of allProviders) {
       for (const w of p.windows) {
         const t = getThresholdTone(
           w.usedPercent,
@@ -207,28 +400,65 @@ export default function App() {
     "--hud-opacity": settings.opacity,
   } as React.CSSProperties;
 
+  // Wall Auto-Hide Peek Tab (flush against left or right monitor wall)
+  if (isPeeking) {
+    return (
+      <div
+        className="peek-viewport"
+        onMouseEnter={handleMouseEnterViewport}
+        onClick={handleMouseEnterViewport}
+        title="마우스를 올리면 TEAM 강인 AI 조교들이 열립니다"
+      >
+        <div
+          className={`peek-handle ${
+            settings.dockedEdge === "left" ? "is-left" : "is-right"
+          } tone-${overallTone}`}
+        >
+          <span className={`peek-dot tone-${overallTone}`} />
+          <span className="peek-bar" />
+        </div>
+      </div>
+    );
+  }
+
   // Compact Strip Mode (always-on-top mini bar)
   if (settings.compactMode && !showSettings) {
     return (
-      <div className={`app-viewport ${inTauri ? "" : "is-browser-preview"}`}>
+      <div
+        className={`app-viewport ${inTauri ? "" : "is-browser-preview"}`}
+        onMouseLeave={handleMouseLeaveViewport}
+        onMouseEnter={handleMouseEnterViewport}
+      >
         <div
           ref={shellRef}
-          className="hud-shell is-compact"
+          className={`hud-shell is-compact ${
+            settings.dockedEdge === "right"
+              ? "is-docked-right"
+              : settings.dockedEdge === "left"
+                ? "is-docked-left"
+                : ""
+          }`}
           style={shellStyle}
           onDoubleClick={handleToggleCompact}
         >
           <div className="compact-drag-area" data-tauri-drag-region>
             <span className={`live-dot tone-${overallTone}`} />
             <div className="compact-items" data-tauri-drag-region>
-              {(dashboard?.providers ?? []).map((p) => {
-                const topPct =
+              {visibleProviders.map((p) => {
+                const topUsed =
                   p.windows.length > 0
                     ? Math.round(Math.max(...p.windows.map((w) => w.usedPercent)))
                     : null;
+                const shown =
+                  topUsed !== null
+                    ? settings.displayMode === "remaining"
+                      ? 100 - topUsed
+                      : topUsed
+                    : null;
                 const tone =
-                  topPct !== null
+                  topUsed !== null
                     ? getThresholdTone(
-                        topPct,
+                        topUsed,
                         settings.warnThreshold,
                         settings.criticalThreshold,
                       )
@@ -237,7 +467,7 @@ export default function App() {
                   <span
                     className="compact-metric"
                     key={p.id}
-                    title={`${p.name}${topPct !== null ? `: ${topPct}%` : ""}`}
+                    title={`${p.name}${shown !== null ? `: ${shown}%` : ""}`}
                     data-tauri-drag-region
                   >
                     <span
@@ -248,8 +478,8 @@ export default function App() {
                       {getProviderShortCode(p.id)}
                     </span>
                     <span className={`compact-val tone-${tone}`} data-tauri-drag-region>
-                      {topPct !== null
-                        ? `${topPct}%`
+                      {shown !== null
+                        ? `${shown}%`
                         : p.todayTokens > 0
                           ? formatTokens(p.todayTokens)
                           : "-"}
@@ -295,13 +525,28 @@ export default function App() {
   }
 
   return (
-    <div className={`app-viewport ${inTauri ? "" : "is-browser-preview"}`}>
-      <main ref={shellRef} className="hud-shell" style={shellStyle}>
+    <div
+      className={`app-viewport ${inTauri ? "" : "is-browser-preview"}`}
+      onMouseLeave={handleMouseLeaveViewport}
+      onMouseEnter={handleMouseEnterViewport}
+    >
+      <main
+        ref={shellRef}
+        className={`hud-shell ${
+          settings.dockedEdge === "right"
+            ? "is-docked-right"
+            : settings.dockedEdge === "left"
+              ? "is-docked-left"
+              : ""
+        }`}
+        style={shellStyle}
+      >
         {showSettings ? (
           <SettingsPanel
             settings={settings}
             onSave={handleSaveSettings}
             onSettingsChanged={setSettings}
+            onCheckUpdate={runUpdateCheck}
             onClose={() => setShowSettings(false)}
           />
         ) : (
@@ -314,22 +559,41 @@ export default function App() {
               >
                 <span className={`live-dot tone-${overallTone}`} />
                 <h1 className="hud-title" data-tauri-drag-region>
-                  AI USAGE
+                  TEAM 강인 <span className="hud-title-sub" data-tauri-drag-region>AI 조교들</span>
                 </h1>
-                {dashboard?.fetchedAt && (
-                  <span className="sync-time" data-tauri-drag-region>
-                    {formatRelativeTime(dashboard.fetchedAt, nowMs)}
-                  </span>
-                )}
                 {!inTauri && <span className="preview-tag">미리보기</span>}
               </div>
 
               <div className="titlebar-actions">
                 <button
                   type="button"
+                  className={`icon-btn ${copied ? "is-active" : ""}`}
+                  onClick={() => void handleCopySummary()}
+                  title={copied ? "요약 복사됨!" : "사용량 요약 복사"}
+                >
+                  {copied ? <Check size={12} /> : <Copy size={11} />}
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn ${settings.edgeAutoHide ? "is-active" : ""}`}
+                  onClick={() => void handleToggleWallAutoHide()}
+                  title={
+                    settings.edgeAutoHide
+                      ? "벽면 자동 숨김 켜짐 (클릭 시 해제)"
+                      : "모니터 벽에 붙여서 자동 숨김 켜기"
+                  }
+                >
+                  {settings.dockedEdge === "left" ? (
+                    <PanelLeftClose size={12} />
+                  ) : (
+                    <PanelRightClose size={12} />
+                  )}
+                </button>
+                <button
+                  type="button"
                   className="icon-btn"
                   onClick={handleToggleCompact}
-                  title="미니 바 모드 (더블클릭)"
+                  title="미니 바 모드 (M / 더블클릭)"
                 >
                   <Minimize2 size={12} />
                 </button>
@@ -346,7 +610,7 @@ export default function App() {
                   className="icon-btn"
                   onClick={() => void loadUsage(true)}
                   disabled={refreshing}
-                  title="지금 새로고침"
+                  title="지금 새로고침 (R)"
                 >
                   <RefreshCw size={12} className={refreshing ? "spin" : ""} />
                 </button>
@@ -369,25 +633,49 @@ export default function App() {
               </div>
             </header>
 
+            {availableUpdate && (
+              <div className="update-banner">
+                <div className="update-banner-text">
+                  <Download size={12} />
+                  <span>
+                    {isUpdating
+                      ? updatingPct !== null
+                        ? `v${availableUpdate.version} 설치 중 (${updatingPct}%)`
+                        : `v${availableUpdate.version} 다운로드 중...`
+                      : `새 버전 v${availableUpdate.version} 업데이트 가능`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="update-now-btn"
+                  disabled={isUpdating}
+                  onClick={() => void handleInstallUpdate()}
+                >
+                  {isUpdating ? "진행 중" : "업데이트"}
+                </button>
+              </div>
+            )}
+
             <div className="hud-content">
               {loading && !dashboard ? (
-                <div className="loading-state">사용량 정보를 불러오는 중...</div>
+                <div className="loading-state">AI 조교들 상태를 확인하는 중...</div>
               ) : errorMsg ? (
                 <div className="error-banner">{errorMsg}</div>
               ) : (
                 <>
                   <div className="providers-stack">
-                    {(dashboard?.providers ?? []).length === 0 ? (
+                    {visibleProviders.length === 0 ? (
                       <div className="empty-state">
-                        활성화된 프로바이더가 없습니다. 설정에서 AI를 켜주세요.
+                        활성화된 AI 조교가 없습니다. 설정에서 켜주세요.
                       </div>
                     ) : (
-                      (dashboard?.providers ?? []).map((provider) => (
+                      visibleProviders.map((provider) => (
                         <ProviderRow
                           key={provider.id}
                           provider={provider}
                           warnThreshold={settings.warnThreshold}
                           criticalThreshold={settings.criticalThreshold}
+                          displayMode={settings.displayMode}
                           expanded={expandedId === provider.id}
                           onToggleExpand={() =>
                             setExpandedId((prev) =>
@@ -415,9 +703,10 @@ export default function App() {
             </div>
 
             <footer className="hud-footer" data-tauri-drag-region>
-              <span data-tauri-drag-region>토글 Ctrl+Shift+U</span>
+              <span data-tauri-drag-region>Ctrl+Shift+U · 벽면 자석</span>
               <span data-tauri-drag-region>
-                {Math.round(settings.pollIntervalSec / 60)}분 자동 갱신
+                {dashboard?.fetchedAt ? `${formatRelativeTime(dashboard.fetchedAt, nowMs)} · ` : ""}
+                v{APP_VERSION}
               </span>
             </footer>
           </>

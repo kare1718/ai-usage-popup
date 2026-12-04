@@ -1,3 +1,5 @@
+import type { UsageDashboard } from "../types";
+
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
@@ -62,12 +64,12 @@ export function formatRelativeTime(iso?: string | null, nowMs = Date.now()): str
 export type Tone = "ok" | "warn" | "critical";
 
 export function getThresholdTone(
-  percent: number,
+  usedPercent: number,
   warnThreshold: number,
   criticalThreshold: number,
 ): Tone {
-  if (percent >= criticalThreshold) return "critical";
-  if (percent >= warnThreshold) return "warn";
+  if (usedPercent >= criticalThreshold) return "critical";
+  if (usedPercent >= warnThreshold) return "warn";
   return "ok";
 }
 
@@ -78,7 +80,9 @@ export function getProviderAccent(id: string): string {
     case "codex":
       return "#10B981";
     case "gemini":
-      return "#3B82F6";
+      return "#3182F6";
+    case "copilot":
+      return "#64748B";
     default:
       return "#94A3B8";
   }
@@ -91,8 +95,37 @@ export function getProviderShortCode(id: string): string {
     case "codex":
       return "X";
     case "gemini":
+      return "A";
+    case "copilot":
       return "G";
     default:
       return id.slice(0, 1).toUpperCase();
   }
+}
+
+export function buildClipboardSummary(
+  dashboard: UsageDashboard,
+  displayMode: "used" | "remaining",
+): string {
+  const lines = ["[TEAM 강인 AI 조교들 사용량 현황]"];
+  for (const p of dashboard.providers) {
+    if (p.windows.length > 0) {
+      const parts = p.windows.map((w) => {
+        const val =
+          displayMode === "remaining"
+            ? `${Math.max(0, Math.round(100 - w.usedPercent))}% 남음`
+            : `${Math.round(w.usedPercent)}%`;
+        return `${w.label} ${val}`;
+      });
+      lines.push(`• ${p.name}${p.plan ? ` (${p.plan})` : ""}: ${parts.join(" / ")}`);
+    } else if (p.todayTokens > 0) {
+      lines.push(`• ${p.name}: 오늘 ${formatTokens(p.todayTokens)} tok`);
+    }
+  }
+  if (dashboard.serviceApi.configured && dashboard.serviceApi.status === "ok") {
+    lines.push(
+      `• 운영 API (${dashboard.serviceApi.periodLabel}): ${formatKrw(dashboard.serviceApi.totalCostKrw)} (${formatUsd(dashboard.serviceApi.totalCostUsd)})`,
+    );
+  }
+  return lines.join("\n");
 }

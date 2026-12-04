@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_docked_edge() -> String {
+    "right".to_string()
+}
+
+fn default_display_mode() -> String {
+    "used".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
@@ -22,6 +34,10 @@ pub struct ProviderUsage {
     pub today_tokens: u64,
     pub today_cost_usd: Option<f64>,
     pub today_requests: u64,
+    #[serde(default)]
+    pub week_tokens: u64,
+    #[serde(default)]
+    pub week_cost_usd: Option<f64>,
     pub month_tokens: u64,
     pub month_cost_usd: Option<f64>,
     pub detail: Option<String>,
@@ -67,9 +83,14 @@ pub struct UsageDashboard {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnabledProviders {
+    #[serde(default = "default_true")]
     pub claude: bool,
+    #[serde(default = "default_true")]
     pub codex: bool,
+    #[serde(default = "default_true")]
     pub gemini: bool,
+    #[serde(default = "default_true")]
+    pub copilot: bool,
 }
 
 impl Default for EnabledProviders {
@@ -78,6 +99,7 @@ impl Default for EnabledProviders {
             claude: true,
             codex: true,
             gemini: true,
+            copilot: true,
         }
     }
 }
@@ -129,7 +151,24 @@ pub struct AppSettings {
     pub shortcut: String,
     pub fx_rate: f64,
     pub show_service_api: bool,
+    #[serde(default = "default_true")]
+    pub snap_to_edges: bool,
+    #[serde(default)]
+    pub edge_auto_hide: bool,
+    #[serde(default = "default_docked_edge")]
+    pub docked_edge: String,
+    /// used | remaining
+    #[serde(default = "default_display_mode")]
+    pub display_mode: String,
+    #[serde(default)]
+    pub hide_unconfigured: bool,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default)]
     pub enabled_providers: EnabledProviders,
+    #[serde(default)]
     pub service_api_config: ServiceApiConfig,
 }
 
@@ -147,6 +186,13 @@ impl Default for AppSettings {
             shortcut: "CommandOrControl+Shift+U".to_string(),
             fx_rate: 1380.0,
             show_service_api: true,
+            snap_to_edges: true,
+            edge_auto_hide: false,
+            docked_edge: "right".to_string(),
+            display_mode: "used".to_string(),
+            hide_unconfigured: false,
+            window_x: None,
+            window_y: None,
             enabled_providers: EnabledProviders::default(),
             service_api_config: ServiceApiConfig::default(),
         }

@@ -188,6 +188,8 @@ pub async fn fetch_gemini_usage() -> ProviderUsage {
         today_tokens: stats.today_tokens,
         today_cost_usd: Some(stats.today_cost_usd),
         today_requests: stats.today_requests,
+        week_tokens: 0,
+        week_cost_usd: None,
         month_tokens: stats.month_tokens,
         month_cost_usd: Some(stats.month_cost_usd),
         detail: if stats.has_any_logs {
@@ -210,6 +212,8 @@ fn not_configured(reason: &str) -> ProviderUsage {
         today_tokens: 0,
         today_cost_usd: None,
         today_requests: 0,
+        week_tokens: 0,
+        week_cost_usd: None,
         month_tokens: 0,
         month_cost_usd: None,
         detail: Some(reason.to_string()),

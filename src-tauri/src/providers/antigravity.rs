@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -8,6 +9,7 @@ use crate::models::{ProviderUsage, QuotaWindow};
 use crate::providers::{gemini, home_dir, now_iso, ProviderCache};
 
 const CACHE_KEY: &str = "antigravity";
+static AGY_STARTUP_DONE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 struct LocalServerCandidate {
@@ -151,16 +153,21 @@ fn find_agy_binary() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            candidates.push(PathBuf::from(&local_app).join("agy").join("bin").join("agy.exe"));
+            let local = PathBuf::from(&local_app);
+            candidates.push(local.join("Antigravity").join("agy.exe"));
+            candidates.push(local.join("Antigravity").join("bin").join("agy.exe"));
+            candidates.push(local.join("antigravity-cli").join("agy.exe"));
+            candidates.push(local.join("antigravity-cli").join("bin").join("agy.exe"));
+            candidates.push(local.join("agy").join("bin").join("agy.exe"));
             candidates.push(
-                PathBuf::from(&local_app)
+                local
                     .join("Programs")
                     .join("Antigravity")
                     .join("bin")
                     .join("agy.exe"),
             );
             candidates.push(
-                PathBuf::from(&local_app)
+                local
                     .join("Programs")
                     .join("antigravity")
                     .join("resources")
@@ -168,6 +175,9 @@ fn find_agy_binary() -> Option<PathBuf> {
                     .join("bin")
                     .join("agy.cmd"),
             );
+        }
+        if let Ok(app_data) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(&app_data).join("npm").join("agy.cmd"));
         }
         if let Some(home) = home_dir() {
             candidates.push(home.join(".local").join("bin").join("agy.exe"));
@@ -648,13 +658,39 @@ pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, S
         today_tokens: 0,
         today_cost_usd: None,
         today_requests: 0,
+        week_tokens: 0,
+        week_cost_usd: None,
         month_tokens: 0,
         month_cost_usd: None,
-        detail: Some("공식 agy CLI 수동 조회 결과 (자동 폴링 미사용)".to_string()),
+        detail: Some("공식 agy CLI 조회 결과 (자동 반복 폴링 미사용)".to_string()),
         fetched_at: now_iso(),
     };
     cache.put(CACHE_KEY, usage.clone(), None);
     Ok(usage)
+}
+
+fn has_local_antigravity_install() -> bool {
+    if let Some(home) = home_dir() {
+        if home.join(".gemini").join("antigravity").exists()
+            || home.join(".gemini").join("antigravity-cli").exists()
+            || home.join(".antigravity").exists()
+        {
+            return true;
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if PathBuf::from(&appdata).join("Antigravity").exists() {
+            return true;
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let local = PathBuf::from(&local_app);
+        if local.join("Antigravity").exists() || local.join("Programs").join("Antigravity").exists()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn post_rpc(
@@ -760,6 +796,8 @@ pub async fn fetch_antigravity_or_gemini_usage(
                     today_tokens: 0,
                     today_cost_usd: None,
                     today_requests: 0,
+                    week_tokens: 0,
+                    week_cost_usd: None,
                     month_tokens: 0,
                     month_cost_usd: None,
                     detail: Some("Antigravity 로컬 언어 서버에서 실시간 조회 중".to_string()),
@@ -771,8 +809,7 @@ pub async fn fetch_antigravity_or_gemini_usage(
         }
     }
 
-    // 2) Keep previously fetched `agy CLI` snapshot during automatic background polls
-    //    (never run automated polling loops against `agy`).
+    // 2) Keep previously fetched `agy CLI` snapshot during automatic background polls.
     if !force {
         if let Some(cached) = cache.get_fresh(CACHE_KEY, Duration::from_secs(86_400), false) {
             if cached.source == "agy CLI" {
@@ -781,8 +818,11 @@ pub async fn fetch_antigravity_or_gemini_usage(
         }
     }
 
-    // 3) On explicit user manual refresh (force == true), query `agy` CLI if installed.
-    if force {
+    // 3) Run `agy` CLI on explicit refresh OR once on app startup if installed (never automated polling).
+    let has_agy = find_agy_binary().is_some();
+    let should_try_agy =
+        has_agy && (force || !AGY_STARTUP_DONE.swap(true, Ordering::SeqCst));
+    if should_try_agy {
         if let Ok(cli_usage) = fetch_via_agy_cli(cache).await {
             return cli_usage;
         }
@@ -799,22 +839,32 @@ pub async fn fetch_antigravity_or_gemini_usage(
         return gemini_local;
     }
 
-    let has_agy = find_agy_binary().is_some();
+    let installed = has_local_antigravity_install();
     let waiting = ProviderUsage {
         id: "gemini".to_string(),
         name: "Antigravity".to_string(),
         status: "not_configured".to_string(),
-        source: if has_agy { "수동 조회" } else { "대기 중" }.to_string(),
+        source: if has_agy {
+            "수동 조회"
+        } else if installed {
+            "CLI 필요"
+        } else {
+            "대기 중"
+        }
+        .to_string(),
         plan: None,
         windows: vec![],
         today_tokens: 0,
         today_cost_usd: None,
         today_requests: 0,
+        week_tokens: 0,
+        week_cost_usd: None,
         month_tokens: 0,
         month_cost_usd: None,
         detail: Some(if has_agy {
-            "위 [조회] 버튼을 눌러 Antigravity 한도를 불러오세요(자동 폴링 없이 안전 조회)."
-                .to_string()
+            "위 [조회] 버튼을 눌러 Antigravity 한도를 불러오세요.".to_string()
+        } else if installed {
+            "Antigravity 설치됨(v2.34+ 로컬 API 비공개) — 공식 agy CLI 설치·로그인 시 한도가 자동 표시됩니다.".to_string()
         } else {
             "Antigravity 데스크톱 실행 또는 공식 agy CLI 설치 시 한도가 표시됩니다.".to_string()
         }),

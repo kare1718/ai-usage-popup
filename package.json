@@ -1,8 +1,8 @@
 {
   "name": "ai-usage-popup",
   "private": true,
-  "version": "0.1.1",
-  "description": "Always-on-top desktop popup widget for Claude Code, Codex, Gemini CLI, and Service API usage",
+  "version": "0.2.0",
+  "description": "TEAM 강인 AI 조교들 — Always-on-top desktop HUD for Claude Code, Codex, Antigravity, Copilot, and Service API usage",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,6 +15,8 @@
     "@tauri-apps/plugin-autostart": "^2.2.0",
     "@tauri-apps/plugin-global-shortcut": "^2.2.0",
     "@tauri-apps/plugin-notification": "^2.2.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

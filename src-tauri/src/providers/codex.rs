@@ -29,6 +29,8 @@ pub struct CodexRolloutStats {
     pub today_tokens: u64,
     pub today_cost_usd: f64,
     pub today_requests: u64,
+    pub week_tokens: u64,
+    pub week_cost_usd: f64,
     pub month_tokens: u64,
     pub month_cost_usd: f64,
     pub has_any_logs: bool,
@@ -185,6 +187,7 @@ pub fn scan_codex_rollouts(codex_dir: &Path) -> CodexRolloutStats {
     }
 
     let today_utc = start_of_today_utc();
+    let week_cutoff = Utc::now() - chrono::Duration::days(7);
     let month_cutoff = Utc::now() - chrono::Duration::days(30);
     let mtime_cutoff = SystemTime::now()
         .checked_sub(Duration::from_secs(31 * 86_400))
@@ -312,6 +315,10 @@ pub fn scan_codex_rollouts(codex_dir: &Path) -> CodexRolloutStats {
                             );
                             stats.month_tokens += turn_total;
                             stats.month_cost_usd += cost;
+                            if ts >= week_cutoff {
+                                stats.week_tokens += turn_total;
+                                stats.week_cost_usd += cost;
+                            }
                             if ts >= today_utc {
                                 stats.today_tokens += turn_total;
                                 stats.today_cost_usd += cost;
@@ -359,6 +366,8 @@ pub async fn fetch_codex_usage(
                 today_tokens: rollout.today_tokens,
                 today_cost_usd: Some(rollout.today_cost_usd),
                 today_requests: rollout.today_requests,
+                week_tokens: rollout.week_tokens,
+                week_cost_usd: Some(rollout.week_cost_usd),
                 month_tokens: rollout.month_tokens,
                 month_cost_usd: Some(rollout.month_cost_usd),
                 detail: Some("로컬 rollout 로그 기준 표시 중".to_string()),
@@ -388,6 +397,8 @@ pub async fn fetch_codex_usage(
             today_tokens: rollout.today_tokens,
             today_cost_usd: Some(rollout.today_cost_usd),
             today_requests: rollout.today_requests,
+            week_tokens: rollout.week_tokens,
+            week_cost_usd: Some(rollout.week_cost_usd),
             month_tokens: rollout.month_tokens,
             month_cost_usd: Some(rollout.month_cost_usd),
             detail: Some(
@@ -425,6 +436,8 @@ pub async fn fetch_codex_usage(
                     today_tokens: rollout.today_tokens,
                     today_cost_usd: Some(rollout.today_cost_usd),
                     today_requests: rollout.today_requests,
+                    week_tokens: rollout.week_tokens,
+                    week_cost_usd: Some(rollout.week_cost_usd),
                     month_tokens: rollout.month_tokens,
                     month_cost_usd: Some(rollout.month_cost_usd),
                     detail: None,
@@ -477,6 +490,8 @@ fn fallback_usage(rollout: CodexRolloutStats, detail: String) -> ProviderUsage {
         today_tokens: rollout.today_tokens,
         today_cost_usd: Some(rollout.today_cost_usd),
         today_requests: rollout.today_requests,
+        week_tokens: rollout.week_tokens,
+        week_cost_usd: Some(rollout.week_cost_usd),
         month_tokens: rollout.month_tokens,
         month_cost_usd: Some(rollout.month_cost_usd),
         detail: Some(detail),
@@ -495,6 +510,8 @@ fn not_configured_usage(reason: &str) -> ProviderUsage {
         today_tokens: 0,
         today_cost_usd: None,
         today_requests: 0,
+        week_tokens: 0,
+        week_cost_usd: None,
         month_tokens: 0,
         month_cost_usd: None,
         detail: Some(reason.to_string()),

@@ -1,12 +1,29 @@
 import { useState } from "react";
-import { ArrowLeft, Bell, Check, KeyRound, Trash2 } from "lucide-react";
-import type { AppSettings } from "../types";
-import { deleteSecret, saveSecret, sendTestNotification } from "../api/tauri";
+import {
+  ArrowLeft,
+  Bell,
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  PanelLeft,
+  PanelRight,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import { APP_VERSION, type AppSettings } from "../types";
+import {
+  deleteSecret,
+  dockToEdge,
+  saveSecret,
+  sendTestNotification,
+} from "../api/tauri";
 
 interface SettingsPanelProps {
   settings: AppSettings;
   onSave: (next: AppSettings) => Promise<void>;
   onSettingsChanged: (next: AppSettings) => void;
+  onCheckUpdate: () => Promise<string>;
   onClose: () => void;
 }
 
@@ -16,11 +33,13 @@ export function SettingsPanel({
   settings,
   onSave,
   onSettingsChanged,
+  onCheckUpdate,
   onClose,
 }: SettingsPanelProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [tab, setTab] = useState<TabId>("general");
   const [saving, setSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const [customSecretInput, setCustomSecretInput] = useState("");
@@ -29,7 +48,7 @@ export function SettingsPanel({
 
   function showToast(msg: string) {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2400);
+    window.setTimeout(() => setToast(null), 2600);
   }
 
   async function handleSaveAll() {
@@ -41,6 +60,40 @@ export function SettingsPanel({
       showToast(`저장 실패: ${String(e)}`);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDock(edge: "left" | "right" | "bottom_right") {
+    try {
+      const updated = await dockToEdge(edge);
+      setDraft((prev) => ({
+        ...prev,
+        dockedEdge: updated.dockedEdge,
+        windowX: updated.windowX,
+        windowY: updated.windowY,
+      }));
+      onSettingsChanged(updated);
+      showToast(
+        edge === "left"
+          ? "좌측 모니터 벽에 붙였습니다."
+          : edge === "right"
+            ? "우측 모니터 벽에 붙였습니다."
+            : "우측 하단 기본 위치로 이동했습니다.",
+      );
+    } catch (e) {
+      showToast(`위치 이동 실패: ${String(e)}`);
+    }
+  }
+
+  async function handleManualUpdateCheck() {
+    setCheckingUpdate(true);
+    try {
+      const msg = await onCheckUpdate();
+      showToast(msg);
+    } catch (e) {
+      showToast(`업데이트 확인 실패: ${String(e)}`);
+    } finally {
+      setCheckingUpdate(false);
     }
   }
 
@@ -63,7 +116,7 @@ export function SettingsPanel({
       }));
       onSettingsChanged(updated);
       clearInput();
-      showToast("OS 자격 증명 관리자에 안전하게 저장되었습니다.");
+      showToast("Windows 자격 증명 관리자에 안전하게 저장되었습니다.");
     } catch (e) {
       showToast(`키 저장 실패: ${String(e)}`);
     }
@@ -96,7 +149,7 @@ export function SettingsPanel({
         <button type="button" className="icon-btn" onClick={onClose} title="돌아가기">
           <ArrowLeft size={14} />
         </button>
-        <span className="settings-heading">설정</span>
+        <span className="settings-heading">설정 · v{APP_VERSION}</span>
         <button
           type="button"
           className="save-pill-btn"
@@ -116,7 +169,7 @@ export function SettingsPanel({
           className={`tab-btn ${tab === "general" ? "is-active" : ""}`}
           onClick={() => setTab("general")}
         >
-          일반
+          일반 · 벽면
         </button>
         <button
           type="button"
@@ -125,7 +178,7 @@ export function SettingsPanel({
           className={`tab-btn ${tab === "providers" ? "is-active" : ""}`}
           onClick={() => setTab("providers")}
         >
-          코딩 AI
+          AI 조교
         </button>
         <button
           type="button"
@@ -147,6 +200,82 @@ export function SettingsPanel({
                 type="checkbox"
                 checked={draft.alwaysOnTop}
                 onChange={(e) => setDraft({ ...draft, alwaysOnTop: e.target.checked })}
+              />
+            </label>
+
+            <label className="setting-row">
+              <div>
+                <div>모니터 벽 자석 스냅</div>
+                <div className="setting-sub">화면 가장자리 근처로 드래그하면 착 붙습니다</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.snapToEdges}
+                onChange={(e) => setDraft({ ...draft, snapToEdges: e.target.checked })}
+              />
+            </label>
+
+            <label className="setting-row">
+              <div>
+                <div>벽면 자동 숨김 (마우스 호버 열림)</div>
+                <div className="setting-sub">좌/우 벽에 붙인 상태에서 커서를 떼면 얇게 접힙니다</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.edgeAutoHide}
+                onChange={(e) => setDraft({ ...draft, edgeAutoHide: e.target.checked })}
+              />
+            </label>
+
+            <div className="dock-btn-row">
+              <button
+                type="button"
+                className={`dock-btn ${draft.dockedEdge === "left" ? "is-active" : ""}`}
+                onClick={() => void handleDock("left")}
+              >
+                <PanelLeft size={12} /> 좌측 벽
+              </button>
+              <button
+                type="button"
+                className={`dock-btn ${draft.dockedEdge === "right" ? "is-active" : ""}`}
+                onClick={() => void handleDock("right")}
+              >
+                <PanelRight size={12} /> 우측 벽
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                onClick={() => void handleDock("bottom_right")}
+              >
+                우측 하단
+              </button>
+            </div>
+
+            <div className="setting-label-row">
+              <span>한도 표시 방식</span>
+              <select
+                className="compact-select"
+                value={draft.displayMode}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    displayMode: e.target.value as "used" | "remaining",
+                  })
+                }
+              >
+                <option value="used">사용률 (42%)</option>
+                <option value="remaining">잔여량 (58% 남음)</option>
+              </select>
+            </div>
+
+            <label className="setting-row">
+              <span>미연결 AI 자동 숨김</span>
+              <input
+                type="checkbox"
+                checked={draft.hideUnconfigured}
+                onChange={(e) =>
+                  setDraft({ ...draft, hideUnconfigured: e.target.checked })
+                }
               />
             </label>
 
@@ -187,22 +316,20 @@ export function SettingsPanel({
               />
             </div>
 
-            <div className="setting-stack">
-              <div className="setting-label-row">
-                <span>자동 새로고침 간격</span>
-                <select
-                  className="compact-select"
-                  value={draft.pollIntervalSec}
-                  onChange={(e) =>
-                    setDraft({ ...draft, pollIntervalSec: Number(e.target.value) })
-                  }
-                >
-                  <option value={120}>2분</option>
-                  <option value={180}>3분 (권장)</option>
-                  <option value={300}>5분</option>
-                  <option value={600}>10분</option>
-                </select>
-              </div>
+            <div className="setting-label-row">
+              <span>자동 새로고침 간격</span>
+              <select
+                className="compact-select"
+                value={draft.pollIntervalSec}
+                onChange={(e) =>
+                  setDraft({ ...draft, pollIntervalSec: Number(e.target.value) })
+                }
+              >
+                <option value={120}>2분</option>
+                <option value={180}>3분 (권장)</option>
+                <option value={300}>5분</option>
+                <option value={600}>10분</option>
+              </select>
             </div>
 
             <div className="setting-two-col">
@@ -233,22 +360,33 @@ export function SettingsPanel({
             </div>
 
             <div className="setting-label-row">
-              <span>토글 단축키</span>
-              <code className="kbd-chip">Ctrl + Shift + U</code>
+              <span>단축키</span>
+              <code className="kbd-chip">Ctrl+Shift+U · R · M</code>
             </div>
 
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => {
-                sendTestNotification()
-                  .then(() => showToast("테스트 알림을 보냈습니다."))
-                  .catch((e) => showToast(`알림 실패: ${String(e)}`));
-              }}
-            >
-              <Bell size={12} />
-              알림 테스트
-            </button>
+            <div className="setting-two-col">
+              <button
+                type="button"
+                className="secondary-btn"
+                disabled={checkingUpdate}
+                onClick={() => void handleManualUpdateCheck()}
+              >
+                <Download size={12} />
+                {checkingUpdate ? "확인 중..." : "업데이트 확인"}
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => {
+                  sendTestNotification()
+                    .then(() => showToast("테스트 알림을 보냈습니다."))
+                    .catch((e) => showToast(`알림 실패: ${String(e)}`));
+                }}
+              >
+                <Bell size={12} />
+                알림 테스트
+              </button>
+            </div>
           </div>
         )}
 
@@ -257,7 +395,9 @@ export function SettingsPanel({
             <label className="setting-row">
               <div>
                 <div>Claude Code</div>
-                <div className="setting-sub">.claude/.credentials.json &amp; 로컬 로그</div>
+                <div className="setting-sub">
+                  5시간 · 주간 한도 (자격 증명 관리자 &amp; .credentials.json)
+                </div>
               </div>
               <input
                 type="checkbox"
@@ -277,7 +417,7 @@ export function SettingsPanel({
             <label className="setting-row">
               <div>
                 <div>OpenAI Codex</div>
-                <div className="setting-sub">.codex/auth.json &amp; rollout 로그</div>
+                <div className="setting-sub">5시간 · 주간 한도 (.codex/auth.json &amp; rollout)</div>
               </div>
               <input
                 type="checkbox"
@@ -297,7 +437,7 @@ export function SettingsPanel({
             <label className="setting-row">
               <div>
                 <div>Antigravity / Gemini</div>
-                <div className="setting-sub">Antigravity 로컬 서버 한도 &amp; Gemini CLI 로그</div>
+                <div className="setting-sub">로컬 언어 서버 · 공식 agy CLI · Gemini 로그</div>
               </div>
               <input
                 type="checkbox"
@@ -314,8 +454,79 @@ export function SettingsPanel({
               />
             </label>
 
+            <label className="setting-row">
+              <div>
+                <div>GitHub Copilot</div>
+                <div className="setting-sub">월간 프리미엄 요청 · 채팅 한도 (apps.json / gh)</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.enabledProviders.copilot}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    enabledProviders: {
+                      ...draft.enabledProviders,
+                      copilot: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+
+            <div className="cli-guide-card">
+              <div className="cli-guide-header">
+                <Terminal size={12} />
+                <span>CLI 빠른 연결 명령어 (PowerShell)</span>
+              </div>
+              {[
+                {
+                  name: "Claude Code",
+                  note: "설치 후 claude 실행 → /login",
+                  cmd: "irm https://claude.ai/install.ps1 | iex",
+                },
+                {
+                  name: "OpenAI Codex",
+                  note: "설치 후 브라우저 로그인",
+                  cmd: "npm i -g @openai/codex && codex login",
+                },
+                {
+                  name: "Antigravity (agy)",
+                  note: "설치 후 새 PowerShell에서 agy → Google 로그인",
+                  cmd: "irm https://antigravity.google/cli/install.ps1 | iex",
+                },
+                {
+                  name: "GitHub Copilot",
+                  note: "gh CLI 로그인 또는 VS Code Copilot 로그인",
+                  cmd: "gh auth login",
+                },
+              ].map((item) => (
+                <div className="cli-guide-item" key={item.name}>
+                  <div className="cli-guide-item-head">
+                    <strong>{item.name}</strong>
+                    <span>{item.note}</span>
+                  </div>
+                  <div className="cli-cmd-row">
+                    <code className="cli-cmd-code">{item.cmd}</code>
+                    <button
+                      type="button"
+                      className="cli-copy-btn"
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(item.cmd)
+                          .then(() => showToast(`${item.name} 명령어를 복사했습니다.`));
+                      }}
+                    >
+                      <Copy size={10} />
+                      복사
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
             <p className="security-note">
-              로컬 CLI 토큰은 읽기 전용으로만 조회하며 갱신(refresh)하지 않으므로
+              모든 CLI 토큰은 읽기 전용으로만 조회하며, 백그라운드에서 강제 재발급하지 않아
               기존 로그인 세션이 풀리지 않습니다.
             </p>
           </div>

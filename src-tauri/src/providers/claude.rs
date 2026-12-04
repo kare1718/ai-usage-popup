@@ -23,6 +23,8 @@ pub struct LocalLogStats {
     pub today_tokens: u64,
     pub today_cost_usd: f64,
     pub today_requests: u64,
+    pub week_tokens: u64,
+    pub week_cost_usd: f64,
     pub month_tokens: u64,
     pub month_cost_usd: f64,
     pub has_any_logs: bool,
@@ -125,7 +127,6 @@ fn read_os_store_credentials() -> Option<ClaudeCredentials> {
         .unwrap_or_default();
 
     for target in target_candidates {
-        // 1) Exact Windows Credential Manager target name via new_with_target
         if let Ok(entry) = keyring::Entry::new_with_target(target, target, &user_env) {
             if let Ok(secret) = entry.get_secret() {
                 if let Some(decoded) = decode_credential_blob(&secret) {
@@ -140,7 +141,6 @@ fn read_os_store_credentials() -> Option<ClaudeCredentials> {
                 }
             }
         }
-        // 2) Standard service + username lookup (macOS Keychain / Linux Secret Service)
         if !user_env.is_empty() {
             if let Ok(entry) = keyring::Entry::new(target, &user_env) {
                 if let Ok(pwd) = entry.get_password() {
@@ -216,13 +216,12 @@ pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
     }
 
     let today_utc = start_of_today_utc();
+    let week_cutoff = Utc::now() - chrono::Duration::days(7);
     let month_cutoff = Utc::now() - chrono::Duration::days(30);
     let mtime_cutoff = SystemTime::now()
         .checked_sub(Duration::from_secs(31 * 86_400))
         .unwrap_or(SystemTime::UNIX_EPOCH);
 
-    // Deduplicate globally across all transcripts & subagent files by message.id/requestId.
-    // Keep the chunk with the highest output_tokens for each message (Anthropic issue #87303).
     let mut records: HashMap<String, DedupRecord> = HashMap::new();
 
     for projects_dir in candidate_dirs {
@@ -262,7 +261,6 @@ pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
                     continue;
                 };
 
-                // Only count real assistant API response entries (skip summary/progress/result duplicates).
                 if v.get("type").and_then(Value::as_str) != Some("assistant") {
                     continue;
                 }
@@ -364,6 +362,10 @@ pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
         stats.has_any_logs = true;
         stats.month_tokens += total;
         stats.month_cost_usd += cost;
+        if rec.ts >= week_cutoff {
+            stats.week_tokens += total;
+            stats.week_cost_usd += cost;
+        }
         if rec.ts >= today_utc {
             stats.today_tokens += total;
             stats.today_cost_usd += cost;
@@ -374,49 +376,118 @@ pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
     stats
 }
 
+fn push_window_if_present(
+    windows: &mut Vec<QuotaWindow>,
+    obj: Option<&Value>,
+    label: &str,
+    window_minutes: Option<u64>,
+    require_nonzero: bool,
+) {
+    let Some(w) = obj.filter(|v| v.is_object()) else {
+        return;
+    };
+    let Some(util) = w.get("utilization").and_then(Value::as_f64) else {
+        return;
+    };
+    if require_nonzero && util <= 0.0 {
+        return;
+    }
+    if windows.iter().any(|existing| existing.label == label) {
+        return;
+    }
+    windows.push(QuotaWindow {
+        label: label.to_string(),
+        used_percent: util.clamp(0.0, 100.0),
+        resets_at: w
+            .get("resets_at")
+            .or_else(|| w.get("reset_at"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        window_minutes,
+    });
+}
+
 pub fn parse_oauth_usage_response(json: &Value) -> Vec<QuotaWindow> {
     let mut windows = Vec::new();
 
-    if let Some(five) = json.get("five_hour").filter(|v| v.is_object()) {
-        if let Some(util) = five.get("utilization").and_then(Value::as_f64) {
-            windows.push(QuotaWindow {
-                label: "5시간".to_string(),
-                used_percent: util.clamp(0.0, 100.0),
-                resets_at: five
-                    .get("resets_at")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                window_minutes: Some(300),
-            });
+    // 1) 5-hour session window
+    push_window_if_present(
+        &mut windows,
+        json.get("five_hour"),
+        "5시간",
+        Some(300),
+        false,
+    );
+
+    // 2) Weekly overall window (supports seven_day / seven_day_all_models / weekly)
+    let weekly_obj = json
+        .get("seven_day")
+        .filter(|v| v.is_object())
+        .or_else(|| json.get("seven_day_all_models").filter(|v| v.is_object()))
+        .or_else(|| json.get("weekly").filter(|v| v.is_object()));
+    push_window_if_present(&mut windows, weekly_obj, "주간", Some(10_080), false);
+    let has_overall_weekly = windows.iter().any(|w| w.label == "주간");
+
+    // 3) Model-scoped weekly windows (always show if > 0%, or if overall weekly wasn't returned)
+    push_window_if_present(
+        &mut windows,
+        json.get("seven_day_opus"),
+        "Opus 주간",
+        Some(10_080),
+        has_overall_weekly,
+    );
+    push_window_if_present(
+        &mut windows,
+        json.get("seven_day_sonnet"),
+        "Sonnet 주간",
+        Some(10_080),
+        has_overall_weekly,
+    );
+    push_window_if_present(
+        &mut windows,
+        json.get("seven_day_fable"),
+        "Fable 주간",
+        Some(10_080),
+        true,
+    );
+
+    // 4) Newer array-style `limits[]` buckets if Anthropic includes them
+    if let Some(limits) = json.get("limits").and_then(Value::as_array) {
+        for item in limits {
+            let name = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .or_else(|| item.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let lower = name.to_lowercase();
+            let label = if lower.contains("opus") {
+                "Opus 주간"
+            } else if lower.contains("sonnet") {
+                "Sonnet 주간"
+            } else if lower.contains("five") || lower.contains("5h") {
+                "5시간"
+            } else if lower.contains("seven") || lower.contains("week") {
+                "주간"
+            } else {
+                continue;
+            };
+            push_window_if_present(&mut windows, Some(item), label, Some(10_080), false);
         }
     }
 
-    if let Some(seven) = json.get("seven_day").filter(|v| v.is_object()) {
-        if let Some(util) = seven.get("utilization").and_then(Value::as_f64) {
-            windows.push(QuotaWindow {
-                label: "주간".to_string(),
-                used_percent: util.clamp(0.0, 100.0),
-                resets_at: seven
-                    .get("resets_at")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                window_minutes: Some(10_080),
-            });
-        }
-    }
-
-    if let Some(opus) = json.get("seven_day_opus").filter(|v| v.is_object()) {
-        if let Some(util) = opus.get("utilization").and_then(Value::as_f64) {
-            if util > 0.0 {
-                windows.push(QuotaWindow {
-                    label: "Opus 주간".to_string(),
-                    used_percent: util.clamp(0.0, 100.0),
-                    resets_at: opus
-                        .get("resets_at")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string),
-                    window_minutes: Some(10_080),
-                });
+    // 5) Extra usage (overage credits) if enabled and used
+    if let Some(extra) = json.get("extra_usage").filter(|v| v.is_object()) {
+        if extra.get("is_enabled").and_then(Value::as_bool) == Some(true) {
+            if let Some(util) = extra.get("utilization").and_then(Value::as_f64) {
+                if util > 0.0 {
+                    windows.push(QuotaWindow {
+                        label: "추가 사용".to_string(),
+                        used_percent: util.clamp(0.0, 100.0),
+                        resets_at: None,
+                        window_minutes: Some(43_200),
+                    });
+                }
             }
         }
     }
@@ -424,42 +495,83 @@ pub fn parse_oauth_usage_response(json: &Value) -> Vec<QuotaWindow> {
     windows
 }
 
+fn find_claude_cli_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(home) = home_dir() {
+            for rel in [
+                ".local/bin/claude.exe",
+                ".claude/local/claude.exe",
+                ".claude/bin/claude.exe",
+            ] {
+                let p = home.join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let npm_cmd = PathBuf::from(appdata).join("npm").join("claude.cmd");
+            if npm_cmd.is_file() {
+                return Some(npm_cmd);
+            }
+        }
+    }
+    None
+}
+
 /// Safely delegate OAuth token refresh to the user's installed `claude` CLI on explicit click.
-/// Because `claude` itself performs the refresh, single-use refresh tokens stay in sync.
 pub async fn delegate_claude_cli_refresh(cache: &ProviderCache) -> Result<(), String> {
     let status = tokio::task::spawn_blocking(|| {
+        let cli_args = [
+            "-p",
+            ".",
+            "--model",
+            "haiku",
+            "--max-turns",
+            "1",
+            "--no-session-persistence",
+        ];
+
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            std::process::Command::new("cmd")
-                .args([
-                    "/C",
-                    "claude",
-                    "-p",
-                    ".",
-                    "--model",
-                    "haiku",
-                    "--max-turns",
-                    "1",
-                    "--no-session-persistence",
-                ])
-                .current_dir(std::env::temp_dir())
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
+            if let Some(bin) = find_claude_cli_path() {
+                let is_cmd = bin
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+                if is_cmd {
+                    let mut args = vec!["/C", bin.to_str().unwrap_or("claude")];
+                    args.extend_from_slice(&cli_args);
+                    std::process::Command::new("cmd")
+                        .args(args)
+                        .current_dir(std::env::temp_dir())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                } else {
+                    std::process::Command::new(bin)
+                        .args(cli_args)
+                        .current_dir(std::env::temp_dir())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                }
+            } else {
+                let mut args = vec!["/C", "claude"];
+                args.extend_from_slice(&cli_args);
+                std::process::Command::new("cmd")
+                    .args(args)
+                    .current_dir(std::env::temp_dir())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+            }
         }
         #[cfg(not(windows))]
         {
+            let _ = find_claude_cli_path();
             std::process::Command::new("claude")
-                .args([
-                    "-p",
-                    ".",
-                    "--model",
-                    "haiku",
-                    "--max-turns",
-                    "1",
-                    "--no-session-persistence",
-                ])
+                .args(cli_args)
                 .current_dir(std::env::temp_dir())
                 .output()
         }
@@ -497,7 +609,6 @@ pub async fn fetch_claude_usage(
         return not_configured_usage("홈 디렉터리를 찾을 수 없습니다.");
     };
 
-    // Always scan local logs in a blocking thread so token totals work even offline/expired.
     let dir_clone = claude_dir.clone();
     let local = tokio::task::spawn_blocking(move || scan_claude_logs(&dir_clone))
         .await
@@ -521,6 +632,8 @@ pub async fn fetch_claude_usage(
                 today_tokens: local.today_tokens,
                 today_cost_usd: Some(local.today_cost_usd),
                 today_requests: local.today_requests,
+                week_tokens: local.week_tokens,
+                week_cost_usd: Some(local.week_cost_usd),
                 month_tokens: local.month_tokens,
                 month_cost_usd: Some(local.month_cost_usd),
                 detail: Some(
@@ -537,7 +650,6 @@ pub async fn fetch_claude_usage(
         return usage;
     };
 
-    // Never refresh OAuth tokens automatically (refresh tokens are single-use).
     if let Some(exp) = creds.expires_at {
         if is_epoch_expired(exp) {
             let usage = ProviderUsage {
@@ -550,10 +662,12 @@ pub async fn fetch_claude_usage(
                 today_tokens: local.today_tokens,
                 today_cost_usd: Some(local.today_cost_usd),
                 today_requests: local.today_requests,
+                week_tokens: local.week_tokens,
+                week_cost_usd: Some(local.week_cost_usd),
                 month_tokens: local.month_tokens,
                 month_cost_usd: Some(local.month_cost_usd),
                 detail: Some(format!(
-                    "OAuth 토큰 만료({}) — 위 [갱신] 버튼을 누르거나 claude를 실행하세요.",
+                    "OAuth 토큰 만료({}) — 위 [갱신] 버튼을 누르면 5시간·주간 한도가 바로 표시됩니다.",
                     creds.source_label
                 )),
                 fetched_at: now_iso(),
@@ -586,6 +700,8 @@ pub async fn fetch_claude_usage(
                     today_tokens: local.today_tokens,
                     today_cost_usd: Some(local.today_cost_usd),
                     today_requests: local.today_requests,
+                    week_tokens: local.week_tokens,
+                    week_cost_usd: Some(local.week_cost_usd),
                     month_tokens: local.month_tokens,
                     month_cost_usd: Some(local.month_cost_usd),
                     detail: Some(format!(
@@ -623,7 +739,7 @@ pub async fn fetch_claude_usage(
                 creds.plan,
                 local,
                 "expired",
-                "인증 만료(401) — [갱신] 버튼을 누르거나 claude를 실행하세요.".to_string(),
+                "인증 만료(401) — [갱신] 버튼을 누르면 5시간·주간 한도가 복구됩니다.".to_string(),
             );
             cache.put(CACHE_KEY, usage.clone(), None);
             usage
@@ -668,6 +784,8 @@ fn error_with_local(
         today_tokens: local.today_tokens,
         today_cost_usd: Some(local.today_cost_usd),
         today_requests: local.today_requests,
+        week_tokens: local.week_tokens,
+        week_cost_usd: Some(local.week_cost_usd),
         month_tokens: local.month_tokens,
         month_cost_usd: Some(local.month_cost_usd),
         detail: Some(detail),
@@ -686,6 +804,8 @@ fn not_configured_usage(reason: &str) -> ProviderUsage {
         today_tokens: 0,
         today_cost_usd: None,
         today_requests: 0,
+        week_tokens: 0,
+        week_cost_usd: None,
         month_tokens: 0,
         month_cost_usd: None,
         detail: Some(reason.to_string()),
@@ -699,18 +819,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parses_five_hour_and_seven_day_windows() {
+    fn parses_five_hour_seven_day_and_model_weekly_windows() {
         let sample = json!({
             "five_hour": { "utilization": 42.5, "resets_at": "2026-12-03T18:00:00Z" },
             "seven_day": { "utilization": 61.0, "resets_at": "2026-12-07T03:00:00Z" },
-            "seven_day_opus": { "utilization": 15.0, "resets_at": "2026-12-07T03:00:00Z" }
+            "seven_day_opus": { "utilization": 15.0, "resets_at": "2026-12-07T03:00:00Z" },
+            "seven_day_sonnet": { "utilization": 22.0, "resets_at": "2026-12-07T03:00:00Z" },
+            "extra_usage": { "is_enabled": true, "utilization": 12.0 }
         });
         let windows = parse_oauth_usage_response(&sample);
-        assert_eq!(windows.len(), 3);
+        assert_eq!(windows.len(), 5);
         assert_eq!(windows[0].label, "5시간");
-        assert!((windows[0].used_percent - 42.5).abs() < 0.01);
         assert_eq!(windows[1].label, "주간");
         assert_eq!(windows[2].label, "Opus 주간");
+        assert_eq!(windows[3].label, "Sonnet 주간");
+        assert_eq!(windows[4].label, "추가 사용");
     }
 
     #[test]

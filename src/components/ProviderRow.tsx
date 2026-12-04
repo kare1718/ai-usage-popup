@@ -1,4 +1,13 @@
-import { ChevronDown, ChevronRight, AlertTriangle, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  RefreshCw,
+  Terminal,
+} from "lucide-react";
 import type { ProviderUsage } from "../types";
 import {
   formatResetCountdown,
@@ -12,11 +21,37 @@ interface ProviderRowProps {
   provider: ProviderUsage;
   warnThreshold: number;
   criticalThreshold: number;
+  displayMode: "used" | "remaining";
   expanded: boolean;
   onToggleExpand: () => void;
   onRefreshToken?: (providerId: string) => void;
   refreshingToken?: boolean;
   nowMs: number;
+}
+
+interface CliQuickGuide {
+  step: string;
+  command: string;
+}
+
+function getCliQuickGuide(providerId: string, status: ProviderUsage["status"]): CliQuickGuide {
+  switch (providerId) {
+    case "claude":
+      return status === "expired"
+        ? { step: "토큰 재로그인 (PowerShell)", command: "claude" }
+        : { step: "설치 후 claude 실행 → /login", command: "irm https://claude.ai/install.ps1 | iex" };
+    case "codex":
+      return { step: "설치 후 브라우저 로그인", command: "npm i -g @openai/codex && codex login" };
+    case "gemini":
+      return {
+        step: "Antigravity CLI 설치 후 agy 실행 → Google 로그인",
+        command: "irm https://antigravity.google/cli/install.ps1 | iex",
+      };
+    case "copilot":
+      return { step: "GitHub CLI 로그인 (또는 VS Code Copilot 로그인)", command: "gh auth login" };
+    default:
+      return { step: "로컬 CLI 로그인", command: "" };
+  }
 }
 
 function statusBadgeLabel(status: ProviderUsage["status"], source: string): string {
@@ -40,12 +75,15 @@ export function ProviderRow({
   provider,
   warnThreshold,
   criticalThreshold,
+  displayMode,
   expanded,
   onToggleExpand,
   onRefreshToken,
   refreshingToken = false,
   nowMs,
 }: ProviderRowProps) {
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
   const accent = getProviderAccent(provider.id);
   const isWarningStatus =
     provider.status === "expired" ||
@@ -63,7 +101,7 @@ export function ProviderRow({
   const actionTitle =
     provider.id === "claude"
       ? "Claude CLI로 OAuth 토큰을 안전하게 갱신합니다"
-      : "공식 agy CLI로 Antigravity 한도를 수동 조회합니다";
+      : "공식 agy CLI로 Antigravity 한도를 조회합니다";
 
   const highestPct =
     provider.windows.length > 0
@@ -73,7 +111,24 @@ export function ProviderRow({
   const showTodayTokenLine =
     provider.todayTokens > 0 ||
     provider.todayRequests > 0 ||
-    provider.id !== "gemini";
+    (provider.id !== "gemini" && provider.id !== "copilot");
+
+  const cliGuide = getCliQuickGuide(provider.id, provider.status);
+  const showCliGuideInDrawer =
+    provider.status === "not_configured" ||
+    provider.status === "expired" ||
+    provider.windows.length === 0;
+
+  async function handleCopyCommand(cmd: string) {
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
 
   return (
     <section className="provider-row" aria-label={provider.name}>
@@ -129,7 +184,8 @@ export function ProviderRow({
       {provider.windows.length > 0 ? (
         <div className="quota-list">
           {provider.windows.map((win) => {
-            const pct = Math.min(100, Math.max(0, Math.round(win.usedPercent)));
+            const usedPct = Math.min(100, Math.max(0, Math.round(win.usedPercent)));
+            const shownPct = displayMode === "remaining" ? 100 - usedPct : usedPct;
             const tone = getThresholdTone(win.usedPercent, warnThreshold, criticalThreshold);
             const countdown = formatResetCountdown(win.resetsAt, nowMs);
             return (
@@ -138,20 +194,22 @@ export function ProviderRow({
                   <span className="quota-window-name">{win.label}</span>
                   <div className="quota-right-meta">
                     {countdown && <span className="quota-reset">{countdown}</span>}
-                    <span className={`quota-pct tone-${tone}`}>{pct}%</span>
+                    <span className={`quota-pct tone-${tone}`}>
+                      {shownPct}%{displayMode === "remaining" ? " 남음" : ""}
+                    </span>
                   </div>
                 </div>
                 <div
                   className="progress-track"
                   role="progressbar"
-                  aria-valuenow={pct}
+                  aria-valuenow={shownPct}
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-label={`${provider.name} ${win.label}`}
                 >
                   <div
                     className={`progress-fill tone-${tone}`}
-                    style={{ width: `${pct}%` }}
+                    style={{ width: `${shownPct}%` }}
                   />
                 </div>
               </div>
@@ -162,13 +220,15 @@ export function ProviderRow({
         <div className="provider-inline-summary">
           {provider.status === "not_configured" ? (
             <span className="muted-note">
-              {provider.detail || "로컬 CLI 로그인 후 자동 표시됩니다."}
+              {provider.detail || "로컬 CLI 로그인 후 자동 표시됩니다."} (클릭 시 연결법)
             </span>
           ) : (
             <div className="local-stat-strip">
               <span>
-                오늘 <strong>{formatTokens(provider.todayTokens)}</strong> tok
-                {provider.todayRequests > 0 ? ` · ${provider.todayRequests}회` : ""}
+                오늘 <strong>{formatTokens(provider.todayTokens)}</strong>
+                {provider.weekTokens > 0
+                  ? ` · 주간 ${formatTokens(provider.weekTokens)}`
+                  : ""}
               </span>
               {provider.todayCostUsd != null && provider.todayCostUsd > 0 && (
                 <span className="mono-dim">약 {formatUsd(provider.todayCostUsd)}</span>
@@ -192,16 +252,24 @@ export function ProviderRow({
 
       {expanded && (
         <div className="provider-detail-drawer">
-          {(provider.monthTokens > 0 || provider.monthCostUsd != null) && (
+          {(provider.weekTokens > 0 || provider.monthTokens > 0) && (
             <div className="detail-grid">
               <div className="detail-cell">
-                <span className="detail-key">최근 30일 토큰 (캐시 포함)</span>
-                <span className="detail-val">{formatTokens(provider.monthTokens)}</span>
+                <span className="detail-key">최근 7일 (캐시 포함)</span>
+                <span className="detail-val">
+                  {formatTokens(provider.weekTokens)}
+                  {provider.weekCostUsd != null && provider.weekCostUsd > 0
+                    ? ` · ${formatUsd(provider.weekCostUsd)}`
+                    : ""}
+                </span>
               </div>
               <div className="detail-cell">
-                <span className="detail-key">30일 추정(API 환산)</span>
+                <span className="detail-key">최근 30일 (API 환산)</span>
                 <span className="detail-val">
-                  {provider.monthCostUsd != null ? formatUsd(provider.monthCostUsd) : "-"}
+                  {formatTokens(provider.monthTokens)}
+                  {provider.monthCostUsd != null && provider.monthCostUsd > 0
+                    ? ` · ${formatUsd(provider.monthCostUsd)}`
+                    : ""}
                 </span>
               </div>
             </div>
@@ -209,11 +277,32 @@ export function ProviderRow({
           {highestPct !== null && highestPct >= warnThreshold && (
             <p className="detail-hint is-warn">
               {highestPct >= criticalThreshold
-                ? "한도 임박 상태입니다. 리셋 시간까지 다른 도구 전환을 권장합니다."
+                ? "한도 임박 상태입니다. 리셋 시간까지 다른 조교로 전환을 권장합니다."
                 : "주의 구간에 진입했습니다."}
             </p>
           )}
           {provider.detail && <p className="detail-hint">{provider.detail}</p>}
+
+          {showCliGuideInDrawer && cliGuide.command && (
+            <div className="cli-guide-box">
+              <div className="cli-guide-label">
+                <Terminal size={10} />
+                <span>{cliGuide.step}</span>
+              </div>
+              <div className="cli-cmd-row">
+                <code className="cli-cmd-code">{cliGuide.command}</code>
+                <button
+                  type="button"
+                  className="cli-copy-btn"
+                  onClick={() => void handleCopyCommand(cliGuide.command)}
+                  title="명령어 복사"
+                >
+                  {copiedCmd ? <Check size={10} /> : <Copy size={10} />}
+                  {copiedCmd ? "복사됨" : "복사"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

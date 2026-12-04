@@ -68,6 +68,12 @@ fn sanitize_settings(s: &mut AppSettings) {
     if s.service_api_config.custom_auth_header_name.trim().is_empty() {
         s.service_api_config.custom_auth_header_name = "Authorization".to_string();
     }
+    if !matches!(s.docked_edge.as_str(), "none" | "left" | "right") {
+        s.docked_edge = "none".to_string();
+    }
+    if !matches!(s.display_mode.as_str(), "used" | "remaining") {
+        s.display_mode = "used".to_string();
+    }
 }
 
 pub fn populate_secret_flags(settings: &mut AppSettings) {

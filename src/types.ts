@@ -14,7 +14,7 @@ export type ProviderStatus =
   | "error";
 
 export interface ProviderUsage {
-  id: "claude" | "codex" | "gemini" | string;
+  id: "claude" | "codex" | "gemini" | "copilot" | string;
   name: string;
   status: ProviderStatus;
   source: string;
@@ -23,6 +23,8 @@ export interface ProviderUsage {
   todayTokens: number;
   todayCostUsd?: number | null;
   todayRequests: number;
+  weekTokens: number;
+  weekCostUsd?: number | null;
   monthTokens: number;
   monthCostUsd?: number | null;
   detail?: string | null;
@@ -61,6 +63,7 @@ export interface EnabledProviders {
   claude: boolean;
   codex: boolean;
   gemini: boolean;
+  copilot: boolean;
 }
 
 export interface ServiceApiConfig {
@@ -85,9 +88,18 @@ export interface AppSettings {
   shortcut: string;
   fxRate: number;
   showServiceApi: boolean;
+  snapToEdges: boolean;
+  edgeAutoHide: boolean;
+  dockedEdge: "none" | "left" | "right";
+  displayMode: "used" | "remaining";
+  hideUnconfigured: boolean;
+  windowX?: number | null;
+  windowY?: number | null;
   enabledProviders: EnabledProviders;
   serviceApiConfig: ServiceApiConfig;
 }
+
+export const APP_VERSION = "0.2.0";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -101,10 +113,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   shortcut: "CommandOrControl+Shift+U",
   fxRate: 1380,
   showServiceApi: true,
+  snapToEdges: true,
+  edgeAutoHide: false,
+  dockedEdge: "right",
+  displayMode: "used",
+  hideUnconfigured: false,
+  windowX: null,
+  windowY: null,
   enabledProviders: {
     claude: true,
     codex: true,
     gemini: true,
+    copilot: true,
   },
   serviceApiConfig: {
     mode: "none",
@@ -121,7 +141,7 @@ export function createPreviewDashboard(): UsageDashboard {
   const now = new Date();
   const in2h = new Date(now.getTime() + 135 * 60 * 1000).toISOString();
   const in3d = new Date(now.getTime() + 76 * 3600 * 1000).toISOString();
-  const in4h = new Date(now.getTime() + 245 * 60 * 1000).toISOString();
+  const in6d = new Date(now.getTime() + 149 * 3600 * 1000).toISOString();
 
   return {
     fetchedAt: now.toISOString(),
@@ -134,14 +154,16 @@ export function createPreviewDashboard(): UsageDashboard {
         plan: "Max",
         windows: [
           { label: "5시간", usedPercent: 42, resetsAt: in2h, windowMinutes: 300 },
-          { label: "주간", usedPercent: 78, resetsAt: in3d, windowMinutes: 10080 },
+          { label: "주간", usedPercent: 68, resetsAt: in3d, windowMinutes: 10080 },
         ],
-        todayTokens: 1_840_000,
-        todayCostUsd: 3.62,
-        todayRequests: 48,
-        monthTokens: 34_200_000,
-        monthCostUsd: 64.8,
-        detail: null,
+        todayTokens: 3_200_000,
+        todayCostUsd: 5.8,
+        todayRequests: 20,
+        weekTokens: 48_500_000,
+        weekCostUsd: 89.2,
+        monthTokens: 192_000_000,
+        monthCostUsd: 342.5,
+        detail: "인증 소스: 자격 증명 관리자 · 토큰 집계는 프롬프트 캐시 읽기 포함",
         fetchedAt: now.toISOString(),
       },
       {
@@ -149,32 +171,57 @@ export function createPreviewDashboard(): UsageDashboard {
         name: "OpenAI Codex",
         status: "ok",
         source: "Codex API",
-        plan: "Plus",
+        plan: "Pro",
         windows: [
-          { label: "5시간", usedPercent: 24, resetsAt: in4h, windowMinutes: 300 },
-          { label: "주간", usedPercent: 51, resetsAt: in3d, windowMinutes: 10080 },
+          { label: "주간", usedPercent: 18, resetsAt: in6d, windowMinutes: 10080 },
         ],
         todayTokens: 920_000,
         todayCostUsd: 1.45,
-        todayRequests: 19,
-        monthTokens: 12_700_000,
-        monthCostUsd: 21.1,
+        todayRequests: 14,
+        weekTokens: 6_400_000,
+        weekCostUsd: 11.2,
+        monthTokens: 18_700_000,
+        monthCostUsd: 32.1,
         detail: null,
         fetchedAt: now.toISOString(),
       },
       {
         id: "gemini",
-        name: "Gemini CLI",
-        status: "local_only",
-        source: "로컬 세션",
-        plan: null,
-        windows: [],
-        todayTokens: 410_000,
-        todayCostUsd: 0.19,
-        todayRequests: 14,
-        monthTokens: 6_300_000,
-        monthCostUsd: 2.95,
-        detail: "~/.gemini/tmp 로컬 세션 토큰 집계 기준",
+        name: "Antigravity",
+        status: "ok",
+        source: "agy CLI",
+        plan: "Pro",
+        windows: [
+          { label: "Gemini 5시간", usedPercent: 28, resetsAt: in2h, windowMinutes: 300 },
+          { label: "Gemini 주간", usedPercent: 44, resetsAt: in3d, windowMinutes: 10080 },
+        ],
+        todayTokens: 0,
+        todayCostUsd: null,
+        todayRequests: 0,
+        weekTokens: 0,
+        weekCostUsd: null,
+        monthTokens: 0,
+        monthCostUsd: null,
+        detail: "공식 agy CLI 조회 결과 (자동 반복 폴링 미사용)",
+        fetchedAt: now.toISOString(),
+      },
+      {
+        id: "copilot",
+        name: "GitHub Copilot",
+        status: "ok",
+        source: "Copilot API",
+        plan: "Pro",
+        windows: [
+          { label: "프리미엄(월간)", usedPercent: 31, resetsAt: in6d, windowMinutes: 43200 },
+        ],
+        todayTokens: 0,
+        todayCostUsd: null,
+        todayRequests: 0,
+        weekTokens: 0,
+        weekCostUsd: null,
+        monthTokens: 0,
+        monthCostUsd: null,
+        detail: "프리미엄 잔여 207/300",
         fetchedAt: now.toISOString(),
       },
     ],

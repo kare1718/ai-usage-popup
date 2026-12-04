@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 pub mod gemini;
 pub mod service_api;
 
@@ -211,6 +212,14 @@ pub async fn fetch_dashboard(
         }
     };
 
+    let copilot_fut = async {
+        if settings.enabled_providers.copilot {
+            Some(copilot::fetch_copilot_usage(client, cache, min_ttl, force).await)
+        } else {
+            None
+        }
+    };
+
     let service_fut = async {
         if settings.show_service_api {
             service_api::fetch_service_api_usage(client, settings).await
@@ -219,8 +228,8 @@ pub async fn fetch_dashboard(
         }
     };
 
-    let (claude_res, codex_res, gemini_res, service_api) =
-        tokio::join!(claude_fut, codex_fut, gemini_fut, service_fut);
+    let (claude_res, codex_res, gemini_res, copilot_res, service_api) =
+        tokio::join!(claude_fut, codex_fut, gemini_fut, copilot_fut, service_fut);
 
     let mut providers = Vec::new();
     if let Some(p) = claude_res {
@@ -230,6 +239,9 @@ pub async fn fetch_dashboard(
         providers.push(p);
     }
     if let Some(p) = gemini_res {
+        providers.push(p);
+    }
+    if let Some(p) = copilot_res {
         providers.push(p);
     }
 

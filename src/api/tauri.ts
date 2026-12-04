@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import {
   type AppSettings,
   DEFAULT_SETTINGS,
@@ -82,6 +84,24 @@ export async function setWindowSize(width: number, height: number): Promise<void
   await invoke("set_window_size", { width, height });
 }
 
+export async function dockToEdge(edge: "left" | "right" | "bottom_right"): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    const dockedEdge = edge === "left" ? "left" : "right";
+    previewSettings = { ...previewSettings, dockedEdge };
+    return previewSettings;
+  }
+  return invoke<AppSettings>("dock_to_edge", { edge });
+}
+
+export async function setEdgePeek(
+  peeking: boolean,
+  fullWidth: number,
+  fullHeight: number,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_edge_peek", { peeking, fullWidth, fullHeight });
+}
+
 export async function hideToTray(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_to_tray");
@@ -92,9 +112,52 @@ export async function sendTestNotification(): Promise<void> {
   await invoke("send_test_notification");
 }
 
+export interface AvailableUpdate {
+  version: string;
+  body?: string;
+  handle: Update;
+}
+
+export async function checkForAppUpdate(): Promise<AvailableUpdate | null> {
+  if (!isTauriRuntime()) return null;
+  const update = await check();
+  if (!update) return null;
+  return {
+    version: update.version,
+    body: update.body ?? undefined,
+    handle: update,
+  };
+}
+
+export async function installAppUpdate(
+  update: AvailableUpdate,
+  onProgress?: (percent: number | null) => void,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  let downloaded = 0;
+  let total = 0;
+  await update.handle.downloadAndInstall((event) => {
+    if (event.event === "Started") {
+      total = event.data.contentLength ?? 0;
+      onProgress?.(0);
+    } else if (event.event === "Progress") {
+      downloaded += event.data.chunkLength;
+      if (total > 0) {
+        onProgress?.(Math.min(99, Math.round((downloaded / total) * 100)));
+      } else {
+        onProgress?.(null);
+      }
+    } else if (event.event === "Finished") {
+      onProgress?.(100);
+    }
+  });
+  await relaunch();
+}
+
 export async function subscribeTrayEvents(
   onRefresh: () => void,
   onSettingsUpdated: (settings: AppSettings) => void,
+  onCheckUpdate: () => void,
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
@@ -103,8 +166,10 @@ export async function subscribeTrayEvents(
   const unlistenSettings = await listen<AppSettings>("settings:updated", (e) => {
     if (e.payload) onSettingsUpdated(e.payload);
   });
+  const unlistenUpdate = await listen("app:check-update", () => onCheckUpdate());
   return () => {
     unlistenRefresh();
     unlistenSettings();
+    unlistenUpdate();
   };
 }

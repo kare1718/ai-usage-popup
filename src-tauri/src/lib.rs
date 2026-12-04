@@ -3,9 +3,11 @@ mod models;
 mod providers;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -15,11 +17,20 @@ use tauri_plugin_notification::NotificationExt;
 use crate::models::{AppSettings, UsageDashboard};
 use crate::providers::ProviderCache;
 
+const APP_DISPLAY_NAME: &str = "TEAM 강인 AI 조교들";
+const TRAY_ID: &str = "main-tray";
+const SNAP_THRESHOLD_LOGICAL: f64 = 28.0;
+const PEEK_WIDTH_LOGICAL: f64 = 12.0;
+const PEEK_HEIGHT_LOGICAL: f64 = 128.0;
+
 pub struct AppState {
     pub client: reqwest::Client,
     pub cache: ProviderCache,
     pub settings: Mutex<AppSettings>,
     pub alerted: Mutex<HashMap<String, String>>,
+    pub move_seq: AtomicU64,
+    pub programmatic_move: AtomicBool,
+    pub is_peeking: AtomicBool,
 }
 
 fn toggle_main_window(app: &AppHandle) {
@@ -34,28 +45,224 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
-fn position_bottom_right(app: &AppHandle) {
+fn monitor_work_bounds(window: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32, f64)> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+    let scale = monitor.scale_factor();
+    let wa = monitor.work_area();
+    let left = wa.position.x;
+    let top = wa.position.y;
+    let right = wa.position.x + wa.size.width as i32;
+    let bottom = wa.position.y + wa.size.height as i32;
+    Some((left, top, right, bottom, scale))
+}
+
+fn set_pos_silently(window: &tauri::WebviewWindow, state: &AppState, x: i32, y: i32) {
+    state.programmatic_move.store(true, Ordering::SeqCst);
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    // Clear flag slightly after move event drains
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        app.state::<AppState>()
+            .programmatic_move
+            .store(false, Ordering::SeqCst);
+    });
+}
+
+fn restore_or_default_position(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let Ok(Some(monitor)) = window.primary_monitor() else {
-        return;
-    };
-    let scale = monitor.scale_factor();
-    let mon_size = monitor.size();
-    let mon_pos = monitor.position();
+    let state = app.state::<AppState>();
+    let saved_pos = state
+        .settings
+        .lock()
+        .ok()
+        .map(|s| (s.window_x, s.window_y));
+
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-        width: (344.0 * scale) as u32,
-        height: (470.0 * scale) as u32,
+        width: 368,
+        height: 470,
     });
 
-    let margin_x = (18.0 * scale) as i32;
-    let taskbar_margin_y = (64.0 * scale) as i32;
+    // If we have a saved position, verify it's still inside one of the connected monitors
+    if let Some((Some(sx), Some(sy))) = saved_pos {
+        if let Ok(monitors) = window.available_monitors() {
+            let inside_any = monitors.iter().any(|m| {
+                let wa = m.work_area();
+                let left = wa.position.x - 40;
+                let top = wa.position.y - 40;
+                let right = wa.position.x + wa.size.width as i32 + 40;
+                let bottom = wa.position.y + wa.size.height as i32 + 40;
+                sx >= left && sx <= right - 60 && sy >= top && sy <= bottom - 40
+            });
+            if inside_any {
+                set_pos_silently(&window, &state, sx, sy);
+                return;
+            }
+        }
+    }
 
-    let x = mon_pos.x + (mon_size.width as i32) - (win_size.width as i32) - margin_x;
-    let y = mon_pos.y + (mon_size.height as i32) - (win_size.height as i32) - taskbar_margin_y;
+    // Default: dock cleanly to right-bottom corner of primary monitor work area
+    if let Some((left, top, right, bottom, scale)) = monitor_work_bounds(&window) {
+        let margin_y = (16.0 * scale) as i32;
+        let x = (right - win_size.width as i32).max(left);
+        let y = (bottom - win_size.height as i32 - margin_y).max(top);
+        set_pos_silently(&window, &state, x, y);
+    }
+}
 
-    let _ = window.set_position(PhysicalPosition::new(x.max(0), y.max(0)));
+fn snap_window_to_monitor_edges(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    if state.is_peeking.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let snap_enabled = state
+        .settings
+        .lock()
+        .map(|s| s.snap_to_edges)
+        .unwrap_or(true);
+
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let Some((left, top, right, bottom, scale)) = monitor_work_bounds(&window) else {
+        return;
+    };
+
+    let threshold = (SNAP_THRESHOLD_LOGICAL * scale) as i32;
+    let w = size.width as i32;
+    let h = size.height as i32;
+
+    let mut target_x = pos.x;
+    let mut target_y = pos.y;
+    let mut docked_edge = "none".to_string();
+
+    if snap_enabled {
+        if (pos.x - left).abs() <= threshold {
+            target_x = left;
+            docked_edge = "left".to_string();
+        } else if (pos.x + w - right).abs() <= threshold {
+            target_x = (right - w).max(left);
+            docked_edge = "right".to_string();
+        }
+
+        if (pos.y - top).abs() <= threshold {
+            target_y = top;
+        } else if (pos.y + h - bottom).abs() <= threshold {
+            target_y = (bottom - h).max(top);
+        }
+
+        // Clamp so window stays reachable inside monitor bounds
+        target_x = target_x.clamp(left, (right - w).max(left));
+        target_y = target_y.clamp(top, (bottom - h).max(top));
+
+        if target_x != pos.x || target_y != pos.y {
+            set_pos_silently(&window, &state, target_x, target_y);
+        }
+    } else {
+        if (pos.x - left).abs() <= 6 {
+            docked_edge = "left".to_string();
+        } else if (pos.x + w - right).abs() <= 6 {
+            docked_edge = "right".to_string();
+        }
+    }
+
+    if let Ok(mut guard) = state.settings.lock() {
+        let edge_changed = guard.docked_edge != docked_edge;
+        guard.window_x = Some(target_x);
+        guard.window_y = Some(target_y);
+        guard.docked_edge = docked_edge;
+        let _ = config::save_settings(&guard);
+        if edge_changed {
+            let _ = app.emit("settings:updated", guard.clone());
+        }
+    };
+}
+
+fn apply_dock_to_edge(app: &AppHandle, edge: &str) -> Result<AppSettings, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "메인 창을 찾을 수 없습니다.".to_string())?;
+    let state = app.state::<AppState>();
+    state.is_peeking.store(false, Ordering::SeqCst);
+
+    let (left, top, right, bottom, scale) = monitor_work_bounds(&window)
+        .ok_or_else(|| "모니터 정보를 가져올 수 없습니다.".to_string())?;
+    let size = window.outer_size().unwrap_or(tauri::PhysicalSize {
+        width: (368.0 * scale) as u32,
+        height: (470.0 * scale) as u32,
+    });
+    let w = size.width as i32;
+    let h = size.height as i32;
+    let cur_y = window.outer_position().map(|p| p.y).unwrap_or(top + 40);
+
+    let (tx, ty, docked) = match edge {
+        "left" => (
+            left,
+            cur_y.clamp(top, (bottom - h).max(top)),
+            "left".to_string(),
+        ),
+        "right" => (
+            (right - w).max(left),
+            cur_y.clamp(top, (bottom - h).max(top)),
+            "right".to_string(),
+        ),
+        _ => (
+            (right - w).max(left),
+            (bottom - h - (12.0 * scale) as i32).max(top),
+            "right".to_string(),
+        ),
+    };
+
+    set_pos_silently(&window, &state, tx, ty);
+    let _ = window.show();
+
+    let updated = {
+        let mut guard = state
+            .settings
+            .lock()
+            .map_err(|_| "설정 잠금 오류".to_string())?;
+        guard.docked_edge = docked;
+        guard.window_x = Some(tx);
+        guard.window_y = Some(ty);
+        let saved = config::save_settings(&guard)?;
+        *guard = saved.clone();
+        saved
+    };
+
+    let _ = app.emit("settings:updated", updated.clone());
+    Ok(updated)
+}
+
+fn update_tray_tooltip(app: &AppHandle, dashboard: &UsageDashboard) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let mut lines = vec![APP_DISPLAY_NAME.to_string()];
+    for p in &dashboard.providers {
+        if !p.windows.is_empty() {
+            let summary: Vec<String> = p
+                .windows
+                .iter()
+                .take(2)
+                .map(|w| format!("{} {}%", w.label, w.used_percent.round() as u64))
+                .collect();
+            lines.push(format!("{}: {}", p.name, summary.join(" · ")));
+        }
+    }
+    let _ = tray.set_tooltip(Some(lines.join("\n")));
 }
 
 fn check_and_notify_thresholds(
@@ -92,7 +299,6 @@ fn check_and_notify_thresholds(
             if alerted.get(&key).map(String::as_str) == Some(token.as_str()) {
                 continue;
             }
-            // Don't downgrade from critical back to warn within the same reset window.
             if level == "warn"
                 && alerted
                     .get(&key)
@@ -102,9 +308,19 @@ fn check_and_notify_thresholds(
             }
 
             let title = if level == "critical" {
-                format!("[경고] {} {} 한도 {}% 도달", provider.name, win.label, win.used_percent.round() as u64)
+                format!(
+                    "[경고] {} {} 한도 {}% 도달",
+                    provider.name,
+                    win.label,
+                    win.used_percent.round() as u64
+                )
             } else {
-                format!("[주의] {} {} 사용량 {}%", provider.name, win.label, win.used_percent.round() as u64)
+                format!(
+                    "[주의] {} {} 사용량 {}%",
+                    provider.name,
+                    win.label,
+                    win.used_percent.round() as u64
+                )
             };
             let body = "곧 제한에 도달할 수 있습니다. 팝업에서 리셋 시간을 확인하세요.";
 
@@ -130,6 +346,7 @@ async fn fetch_all_usage(
         providers::fetch_dashboard(&state.client, &state.cache, &settings, force.unwrap_or(false))
             .await;
 
+    update_tray_tooltip(&app, &dashboard);
     check_and_notify_thresholds(&app, &state, &settings, &dashboard);
     Ok(dashboard)
 }
@@ -154,6 +371,7 @@ async fn refresh_provider_token(
         .map_err(|_| "설정 잠금 오류".to_string())?
         .clone();
     let dashboard = providers::fetch_dashboard(&state.client, &state.cache, &settings, false).await;
+    update_tray_tooltip(&app, &dashboard);
     check_and_notify_thresholds(&app, &state, &settings, &dashboard);
     Ok(dashboard)
 }
@@ -184,7 +402,6 @@ fn save_settings(
         let _ = window.set_always_on_top(saved.always_on_top);
     }
 
-    // Apply autostart change best-effort (do not fail saving other settings if OS denies).
     let autolaunch = app.autolaunch();
     if saved.autostart {
         let _ = autolaunch.enable();
@@ -243,14 +460,114 @@ fn set_always_on_top(
 }
 
 #[tauri::command]
-fn set_window_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
-        let w = width.clamp(240.0, 420.0);
-        let h = height.clamp(44.0, 680.0);
-        window
-            .set_size(LogicalSize::new(w, h))
-            .map_err(|e| format!("창 크기 변경 실패: {e}"))?;
+fn set_window_size(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if state.is_peeking.load(Ordering::SeqCst) {
+        return Ok(());
     }
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let w = width.clamp(240.0, 420.0);
+    let h = height.clamp(42.0, 680.0);
+
+    let docked_edge = state
+        .settings
+        .lock()
+        .map(|s| s.docked_edge.clone())
+        .unwrap_or_else(|_| "none".to_string());
+
+    let prev_pos = window.outer_position().ok();
+    window
+        .set_size(LogicalSize::new(w, h))
+        .map_err(|e| format!("창 크기 변경 실패: {e}"))?;
+
+    // Keep flush against monitor edge when resized while docked
+    if let Some((left, top, right, bottom, scale)) = monitor_work_bounds(&window) {
+        let phys_w = (w * scale).round() as i32;
+        let phys_h = (h * scale).round() as i32;
+        let cur_x = prev_pos.map(|p| p.x).unwrap_or(right - phys_w);
+        let cur_y = prev_pos.map(|p| p.y).unwrap_or(top);
+        let new_x = match docked_edge.as_str() {
+            "right" => (right - phys_w).max(left),
+            "left" => left,
+            _ => cur_x.clamp(left, (right - phys_w).max(left)),
+        };
+        let new_y = cur_y.clamp(top, (bottom - phys_h).max(top));
+        if prev_pos.map(|p| (p.x, p.y)) != Some((new_x, new_y)) {
+            set_pos_silently(&window, &state, new_x, new_y);
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn dock_to_edge(app: AppHandle, edge: String) -> Result<AppSettings, String> {
+    apply_dock_to_edge(&app, &edge)
+}
+
+#[tauri::command]
+fn set_edge_peek(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    peeking: bool,
+    full_width: f64,
+    full_height: f64,
+) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let docked_edge = state
+        .settings
+        .lock()
+        .map(|s| s.docked_edge.clone())
+        .unwrap_or_else(|_| "none".to_string());
+
+    if docked_edge != "left" && docked_edge != "right" {
+        state.is_peeking.store(false, Ordering::SeqCst);
+        return Ok(());
+    }
+
+    state.is_peeking.store(peeking, Ordering::SeqCst);
+
+    let Some((left, top, right, bottom, scale)) = monitor_work_bounds(&window) else {
+        return Ok(());
+    };
+    let cur_y = window.outer_position().map(|p| p.y).unwrap_or(top + 80);
+
+    if peeking {
+        let pw = PEEK_WIDTH_LOGICAL;
+        let ph = PEEK_HEIGHT_LOGICAL;
+        let phys_w = (pw * scale).round() as i32;
+        let phys_h = (ph * scale).round() as i32;
+        let _ = window.set_size(LogicalSize::new(pw, ph));
+        let tx = if docked_edge == "right" {
+            (right - phys_w).max(left)
+        } else {
+            left
+        };
+        let ty = cur_y.clamp(top, (bottom - phys_h).max(top));
+        set_pos_silently(&window, &state, tx, ty);
+    } else {
+        let fw = full_width.clamp(240.0, 420.0);
+        let fh = full_height.clamp(44.0, 680.0);
+        let phys_w = (fw * scale).round() as i32;
+        let phys_h = (fh * scale).round() as i32;
+        let _ = window.set_size(LogicalSize::new(fw, fh));
+        let tx = if docked_edge == "right" {
+            (right - phys_w).max(left)
+        } else {
+            left
+        };
+        let ty = cur_y.clamp(top, (bottom - phys_h).max(top));
+        set_pos_silently(&window, &state, tx, ty);
+    }
+
     Ok(())
 }
 
@@ -265,7 +582,7 @@ fn hide_to_tray(app: AppHandle) {
 fn send_test_notification(app: AppHandle) -> Result<(), String> {
     app.notification()
         .builder()
-        .title("AI Usage Popup 알림 테스트")
+        .title(format!("{APP_DISPLAY_NAME} 알림 테스트"))
         .body("사용량 임계치에 도달하면 이렇게 Windows 알림이 표시됩니다.")
         .show()
         .map_err(|e| format!("알림 전송 실패: {e}"))
@@ -279,6 +596,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -297,26 +616,67 @@ pub fn run() {
             cache: ProviderCache::default(),
             settings: Mutex::new(initial_settings),
             alerted: Mutex::new(HashMap::new()),
+            move_seq: AtomicU64::new(0),
+            programmatic_move: AtomicBool::new(false),
+            is_peeking: AtomicBool::new(false),
         })
         .setup(move |app| {
-            // Setup tray menu
-            let toggle_item =
-                MenuItem::with_id(app, "toggle", "팝업 열기 / 숨기기 (Ctrl+Shift+U)", true, None::<&str>)?;
+            let toggle_item = MenuItem::with_id(
+                app,
+                "toggle",
+                "팝업 열기 / 숨기기 (Ctrl+Shift+U)",
+                true,
+                None::<&str>,
+            )?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "지금 새로고침", true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let dock_right =
+                MenuItem::with_id(app, "dock_right", "우측 모니터 벽에 붙이기", true, None::<&str>)?;
+            let dock_left =
+                MenuItem::with_id(app, "dock_left", "좌측 모니터 벽에 붙이기", true, None::<&str>)?;
+            let dock_br =
+                MenuItem::with_id(app, "dock_br", "우측 하단 기본 위치", true, None::<&str>)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let pin_item =
                 MenuItem::with_id(app, "pin", "항상 위 고정 전환", true, None::<&str>)?;
+            let update_item =
+                MenuItem::with_id(app, "check_update", "업데이트 확인", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &refresh_item, &pin_item, &quit_item])?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &toggle_item,
+                    &refresh_item,
+                    &sep1,
+                    &dock_right,
+                    &dock_left,
+                    &dock_br,
+                    &sep2,
+                    &pin_item,
+                    &update_item,
+                    &quit_item,
+                ],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
-                .tooltip("AI Usage Popup")
+                .tooltip(APP_DISPLAY_NAME)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle" => toggle_main_window(app),
                     "refresh" => {
                         let _ = app.emit("usage:refresh", ());
+                    }
+                    "dock_right" => {
+                        let _ = apply_dock_to_edge(app, "right");
+                    }
+                    "dock_left" => {
+                        let _ = apply_dock_to_edge(app, "left");
+                    }
+                    "dock_br" => {
+                        let _ = apply_dock_to_edge(app, "bottom_right");
                     }
                     "pin" => {
                         if let Some(window) = app.get_webview_window("main") {
@@ -328,6 +688,13 @@ pub fn run() {
                                 let _ = app.emit("settings:updated", guard.clone());
                             };
                         }
+                    }
+                    "check_update" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                        let _ = app.emit("app:check-update", ());
                     }
                     "quit" => {
                         app.exit(0);
@@ -350,7 +717,6 @@ pub fn run() {
             }
             let _tray = tray_builder.build(app)?;
 
-            // Register global shortcut (best-effort so conflict with another app won't crash startup)
             let shortcut_str = if initial_shortcut.trim().is_empty() {
                 "CommandOrControl+Shift+U"
             } else {
@@ -358,17 +724,38 @@ pub fn run() {
             };
             let _ = app.global_shortcut().register(shortcut_str);
 
-            // Configure main window
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(initial_on_top);
-                position_bottom_right(app.handle());
+                restore_or_default_position(app.handle());
 
                 let win_clone = window.clone();
-                window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                let app_handle = app.handle().clone();
+                window.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = win_clone.hide();
                     }
+                    WindowEvent::Moved(_) => {
+                        let state = app_handle.state::<AppState>();
+                        if state.programmatic_move.load(Ordering::SeqCst)
+                            || state.is_peeking.load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        let seq = state.move_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let handle_for_task = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(190)).await;
+                            let current = handle_for_task
+                                .state::<AppState>()
+                                .move_seq
+                                .load(Ordering::SeqCst);
+                            if current == seq {
+                                snap_window_to_monitor_edges(&handle_for_task);
+                            }
+                        });
+                    }
+                    _ => {}
                 });
             }
 
@@ -383,9 +770,11 @@ pub fn run() {
             delete_secret,
             set_always_on_top,
             set_window_size,
+            dock_to_edge,
+            set_edge_peek,
             hide_to_tray,
             send_test_notification,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running ai-usage-popup");
+        .expect("error while running TEAM 강인 AI 조교들");
 }
