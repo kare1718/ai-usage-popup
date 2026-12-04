@@ -78,12 +78,28 @@ export interface ServiceApiConfig {
   hasOpenaiAdminKey: boolean;
 }
 
+export interface SessionActivity {
+  id: string;
+  state: "working" | "done" | string;
+  project?: string | null;
+  sessionName: string;
+  updatedAt: string;
+  completionToken?: string | null;
+}
+
 export interface ProviderActivity {
   providerId: string;
-  state: "working" | "recent" | string;
-  project?: string | null;
-  summary: string;
+  state: "working" | "done" | string;
+  sessions: SessionActivity[];
   updatedAt: string;
+}
+
+export interface TaskCompletedEvent {
+  providerId: string;
+  providerName: string;
+  project?: string | null;
+  sessionName: string;
+  completedAt: string;
 }
 
 export interface AppSettings {
@@ -106,6 +122,7 @@ export interface AppSettings {
   showMascots: boolean;
   autoUpdate: boolean;
   showLiveActivity: boolean;
+  notifyTaskComplete: boolean;
   hideUnconfigured: boolean;
   windowX?: number | null;
   windowY?: number | null;
@@ -113,7 +130,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.3.1";
+export const APP_VERSION = "0.3.2";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -135,6 +152,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showMascots: true,
   autoUpdate: true,
   showLiveActivity: true,
+  notifyTaskComplete: true,
   hideUnconfigured: false,
   windowX: null,
   windowY: null,

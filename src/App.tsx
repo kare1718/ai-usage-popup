@@ -12,6 +12,7 @@ import {
   PinOff,
   RefreshCw,
   Settings,
+  X,
 } from "lucide-react";
 import {
   type AvailableUpdate,
@@ -28,6 +29,7 @@ import {
   setAlwaysOnTop,
   setEdgePeek,
   setWindowSize,
+  subscribeActivityEvents,
   subscribeTrayEvents,
 } from "./api/tauri";
 import teamKanginLogo from "./assets/team-kangin-dark.png";
@@ -40,6 +42,7 @@ import {
   type AppSettings,
   DEFAULT_SETTINGS,
   type ProviderActivity,
+  type TaskCompletedEvent,
   type UsageDashboard,
 } from "./types";
 import {
@@ -62,6 +65,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [dashboard, setDashboard] = useState<UsageDashboard | null>(null);
   const [activities, setActivities] = useState<Record<string, ProviderActivity>>({});
+  const [completedNotice, setCompletedNotice] = useState<TaskCompletedEvent | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -83,6 +87,7 @@ export default function App() {
   const isUpdatingRef = useRef<boolean>(false);
   const autoUpdateAttemptedRef = useRef<string | null>(null);
   const lastActivitiesJsonRef = useRef<string>("{}");
+  const completedTimerRef = useRef<number | null>(null);
 
   // Wall edge auto-hide peek state
   const [isPeeking, setIsPeeking] = useState(false);
@@ -225,7 +230,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [settings.pollIntervalSec, loadUsage]);
 
-  // Lightweight 5s local activity polling (0 external network calls)
+  // Live local session list + task completion notifications pushed from Rust background watcher
   useEffect(() => {
     if (!settings.showLiveActivity) {
       if (lastActivitiesJsonRef.current !== "{}") {
@@ -234,32 +239,50 @@ export default function App() {
       }
       return;
     }
-    if (isPeeking) return;
 
     let cancelled = false;
-    const pollActivity = async () => {
-      try {
-        const next = await fetchLiveActivities();
-        if (cancelled) return;
-        const serialized = JSON.stringify(next);
-        if (serialized !== lastActivitiesJsonRef.current) {
-          lastActivitiesJsonRef.current = serialized;
-          setActivities(next);
-        }
-      } catch {
-        // Ignore transient local file read errors
+    const applySnapshot = (next: Record<string, ProviderActivity>) => {
+      if (cancelled) return;
+      const serialized = JSON.stringify(next);
+      if (serialized !== lastActivitiesJsonRef.current) {
+        lastActivitiesJsonRef.current = serialized;
+        setActivities(next);
       }
     };
 
-    void pollActivity();
-    const timer = window.setInterval(() => {
-      void pollActivity();
-    }, 5_000);
+    void fetchLiveActivities()
+      .then(applySnapshot)
+      .catch(() => {
+        // Ignore transient local file read errors
+      });
+
+    let unlisten: (() => void) | undefined;
+    void subscribeActivityEvents(applySnapshot, (ev) => {
+      if (cancelled) return;
+      setCompletedNotice(ev);
+      if (completedTimerRef.current) {
+        window.clearTimeout(completedTimerRef.current);
+      }
+      completedTimerRef.current = window.setTimeout(() => {
+        setCompletedNotice(null);
+      }, 7_000);
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (unlisten) unlisten();
+      if (completedTimerRef.current) {
+        window.clearTimeout(completedTimerRef.current);
+        completedTimerRef.current = null;
+      }
     };
-  }, [settings.showLiveActivity, isPeeking]);
+  }, [settings.showLiveActivity]);
 
   // Local clock tick for countdowns & relative update labels (every 30s)
   useEffect(() => {
@@ -333,6 +356,7 @@ export default function App() {
     showSettings,
     dashboard,
     activities,
+    completedNotice,
     expandedId,
     serviceCollapsed,
     availableUpdate,
@@ -558,8 +582,11 @@ export default function App() {
                     : "ok";
                 const act = settings.showLiveActivity ? activities[p.id] : undefined;
                 const isWorking = act?.state === "working";
-                const actNote = act
-                  ? ` · ${isWorking ? "작업 중" : "최근"}${act.project ? ` [${act.project}]` : ""} ${act.summary}`
+                const primarySession = act?.sessions[0];
+                const actNote = primarySession
+                  ? ` · ${primarySession.state === "working" ? "작업 중" : "완료"}${
+                      primarySession.project ? ` [${primarySession.project}]` : ""
+                    } ${primarySession.sessionName}`
                   : "";
                 return (
                   <span
@@ -771,6 +798,34 @@ export default function App() {
                   onClick={() => void handleInstallUpdate()}
                 >
                   {isUpdating ? "진행 중" : "업데이트"}
+                </button>
+              </div>
+            )}
+
+            {completedNotice && (
+              <div className="completion-banner" role="status">
+                <div
+                  className="completion-banner-text"
+                  title={`${completedNotice.providerName} 작업 완료 · ${
+                    completedNotice.project ? `[${completedNotice.project}] ` : ""
+                  }${completedNotice.sessionName}`}
+                >
+                  <Check size={14} className="completion-banner-icon" />
+                  <span className="completion-banner-label">
+                    {completedNotice.providerName} 완료
+                  </span>
+                  <span className="completion-banner-name">
+                    {completedNotice.project ? `[${completedNotice.project}] ` : ""}
+                    {completedNotice.sessionName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="completion-dismiss-btn"
+                  onClick={() => setCompletedNotice(null)}
+                  title="닫기"
+                >
+                  <X size={12} />
                 </button>
               </div>
             )}

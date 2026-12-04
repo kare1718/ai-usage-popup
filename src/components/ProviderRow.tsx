@@ -225,17 +225,34 @@ export function ProviderRow({
         )}
       </div>
 
-      {activity && (
-        <div
-          className={`activity-strip ${isWorking ? "is-working" : "is-recent"}`}
-          title={`${activity.project ? `[${activity.project}] ` : ""}${activity.summary}`}
-        >
-          <span className={`activity-pulse ${isWorking ? "is-working" : ""}`} />
-          <span className="activity-badge">{isWorking ? "작업 중" : "최근"}</span>
-          {activity.project && (
-            <span className="activity-project">{activity.project}</span>
-          )}
-          <span className="activity-summary">{activity.summary}</span>
+      {activity && activity.sessions.length > 0 && (
+        <div className="activity-list">
+          {activity.sessions.map((session) => {
+            const sessionWorking = session.state === "working";
+            const tooltip = `${sessionWorking ? "작업 중" : "완료"}${
+              session.project ? ` · [${session.project}]` : ""
+            } ${session.sessionName}`;
+            return (
+              <div
+                key={session.id}
+                className={`activity-strip ${sessionWorking ? "is-working" : "is-done"}`}
+                title={tooltip}
+              >
+                {sessionWorking ? (
+                  <span className="activity-pulse is-working" />
+                ) : (
+                  <Check size={11} className="activity-done-icon" />
+                )}
+                <span className="activity-badge">
+                  {sessionWorking ? "작업 중" : "완료"}
+                </span>
+                {session.project && (
+                  <span className="activity-project">{session.project}</span>
+                )}
+                <span className="activity-summary">{session.sessionName}</span>
+              </div>
+            );
+          })}
         </div>
       )}
 

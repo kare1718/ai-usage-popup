@@ -6,6 +6,7 @@ import {
   type AppSettings,
   DEFAULT_SETTINGS,
   type ProviderActivity,
+  type TaskCompletedEvent,
   type UsageDashboard,
   createPreviewDashboard,
 } from "../types";
@@ -125,22 +126,50 @@ export async function fetchLiveActivities(): Promise<Record<string, ProviderActi
       claude: {
         providerId: "claude",
         state: "working",
-        project: "academy-manager",
-        summary: "파일 수정 · LoginPage.tsx",
+        sessions: [
+          {
+            id: "claude:sess-1",
+            state: "working",
+            project: "academy-manager",
+            sessionName: "로그인 화면 개선 및 버그 수정",
+            updatedAt: now,
+          },
+          {
+            id: "claude:sess-2",
+            state: "done",
+            project: "ai-usage-popup",
+            sessionName: "자동 업데이트 기능 구현",
+            updatedAt: now,
+          },
+        ],
         updatedAt: now,
       },
       codex: {
         providerId: "codex",
         state: "working",
-        project: "space-scheduler",
-        summary: "명령 실행 · cargo test",
+        sessions: [
+          {
+            id: "codex:thread-1",
+            state: "working",
+            project: "space-scheduler",
+            sessionName: "예약 충돌 검사 리팩터링",
+            updatedAt: now,
+          },
+        ],
         updatedAt: now,
       },
       antigravity: {
         providerId: "antigravity",
-        state: "recent",
-        project: "ai-usage-popup",
-        summary: "실시간 작업 상태 표시 구현",
+        state: "done",
+        sessions: [
+          {
+            id: "antigravity:conv-1",
+            state: "done",
+            project: null,
+            sessionName: "도트 캐릭터 및 팀 강인 로고 적용",
+            updatedAt: now,
+          },
+        ],
         updatedAt: now,
       },
     };
@@ -207,5 +236,27 @@ export async function subscribeTrayEvents(
     unlistenRefresh();
     unlistenSettings();
     unlistenUpdate();
+  };
+}
+
+export async function subscribeActivityEvents(
+  onUpdated: (activities: Record<string, ProviderActivity>) => void,
+  onCompleted: (event: TaskCompletedEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const unlistenUpdated = await listen<Record<string, ProviderActivity>>(
+    "activity:updated",
+    (e) => {
+      if (e.payload) onUpdated(e.payload);
+    },
+  );
+  const unlistenCompleted = await listen<TaskCompletedEvent>("activity:completed", (e) => {
+    if (e.payload) onCompleted(e.payload);
+  });
+  return () => {
+    unlistenUpdated();
+    unlistenCompleted();
   };
 }

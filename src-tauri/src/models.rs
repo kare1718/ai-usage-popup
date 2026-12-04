@@ -149,13 +149,38 @@ impl Default for ServiceApiConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderActivity {
-    pub provider_id: String,
-    /// working | recent
+pub struct SessionActivity {
+    /// Stable session key: "<provider_id>:<session_id>"
+    pub id: String,
+    /// working | done
     pub state: String,
     pub project: Option<String>,
-    pub summary: String,
+    /// Official session name / title (세션명)
+    pub session_name: String,
     pub updated_at: String,
+    /// Unique marker for completed turn deduplication
+    #[serde(default)]
+    pub completion_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderActivity {
+    pub provider_id: String,
+    /// working | done
+    pub state: String,
+    pub sessions: Vec<SessionActivity>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCompletedEvent {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub project: Option<String>,
+    pub session_name: String,
+    pub completed_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +215,8 @@ pub struct AppSettings {
     pub auto_update: bool,
     #[serde(default = "default_true")]
     pub show_live_activity: bool,
+    #[serde(default = "default_true")]
+    pub notify_task_complete: bool,
     #[serde(default)]
     pub hide_unconfigured: bool,
     #[serde(default)]
@@ -224,6 +251,7 @@ impl Default for AppSettings {
             show_mascots: true,
             auto_update: true,
             show_live_activity: true,
+            notify_task_complete: true,
             hide_unconfigured: false,
             window_x: None,
             window_y: None,

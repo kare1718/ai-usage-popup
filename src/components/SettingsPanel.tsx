@@ -305,13 +305,27 @@ export function SettingsPanel({
 
             <label className="setting-row">
               <div>
-                <div>실시간 작업 내용 표시</div>
-                <div className="setting-sub">각 AI가 지금 수정·실행 중인 프로젝트와 작업을 실시간 표시</div>
+                <div>실시간 세션 목록 표시</div>
+                <div className="setting-sub">진행 중·완료된 AI 세션명을 카드에 실시간 표시</div>
               </div>
               <input
                 type="checkbox"
                 checked={draft.showLiveActivity}
                 onChange={(e) => setDraft({ ...draft, showLiveActivity: e.target.checked })}
+              />
+            </label>
+
+            <label className="setting-row">
+              <div>
+                <div>작업 완료 알림</div>
+                <div className="setting-sub">작업 중이던 AI 세션이 완료되면 Windows 알림 표시</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.notifyTaskComplete}
+                onChange={(e) =>
+                  setDraft({ ...draft, notifyTaskComplete: e.target.checked })
+                }
               />
             </label>
 

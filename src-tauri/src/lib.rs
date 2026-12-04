@@ -15,6 +15,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::models::{AppSettings, ProviderActivity, UsageDashboard};
+use crate::providers::activity::ActivityTracker;
 use crate::providers::ProviderCache;
 
 const APP_DISPLAY_NAME: &str = "TEAM 강인 AI 조교들";
@@ -28,6 +29,7 @@ pub struct AppState {
     pub cache: ProviderCache,
     pub settings: Mutex<AppSettings>,
     pub alerted: Mutex<HashMap<String, String>>,
+    pub activity_tracker: Mutex<ActivityTracker>,
     pub move_seq: AtomicU64,
     pub programmatic_move: AtomicBool,
     pub is_peeking: AtomicBool,
@@ -472,7 +474,7 @@ fn set_window_size(
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    let w = width.clamp(280.0, 480.0);
+    let w = width.clamp(280.0, 560.0);
     let h = height.clamp(44.0, 820.0);
 
     let docked_edge = state
@@ -554,7 +556,7 @@ fn set_edge_peek(
         let ty = cur_y.clamp(top, (bottom - phys_h).max(top));
         set_pos_silently(&window, &state, tx, ty);
     } else {
-        let fw = full_width.clamp(280.0, 480.0);
+        let fw = full_width.clamp(280.0, 560.0);
         let fh = full_height.clamp(44.0, 820.0);
         let phys_w = (fw * scale).round() as i32;
         let phys_h = (fh * scale).round() as i32;
@@ -762,6 +764,7 @@ pub fn run() {
             cache: ProviderCache::default(),
             settings: Mutex::new(initial_settings),
             alerted: Mutex::new(HashMap::new()),
+            activity_tracker: Mutex::new(ActivityTracker::default()),
             move_seq: AtomicU64::new(0),
             programmatic_move: AtomicBool::new(false),
             is_peeking: AtomicBool::new(false),
@@ -905,6 +908,45 @@ pub fn run() {
                 });
             }
 
+            // Background 5-second local session watcher & task-completion notifier
+            // Runs even when the popup is docked/peeking or hidden in the system tray!
+            let bg_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let mut last_emitted = String::new();
+                loop {
+                    let (want_live, want_notify) = {
+                        let state = bg_handle.state::<AppState>();
+                        state
+                            .settings
+                            .lock()
+                            .map(|s| (s.show_live_activity, s.notify_task_complete))
+                            .unwrap_or((true, true))
+                    };
+
+                    if want_live || want_notify {
+                        if let Ok(snapshot) =
+                            tokio::task::spawn_blocking(providers::activity::scan_all_live_activities)
+                                .await
+                        {
+                            let state = bg_handle.state::<AppState>();
+                            process_activity_snapshot(&bg_handle, &state, &snapshot);
+
+                            if want_live {
+                                if let Ok(serialized) = serde_json::to_string(&snapshot) {
+                                    if serialized != last_emitted {
+                                        last_emitted = serialized;
+                                        let _ = bg_handle.emit("activity:updated", &snapshot);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -927,9 +969,45 @@ pub fn run() {
         .expect("error while running TEAM 강인 AI 조교들");
 }
 
+fn process_activity_snapshot(
+    app: &AppHandle,
+    state: &AppState,
+    snapshot: &HashMap<String, ProviderActivity>,
+) {
+    let notify_enabled = state
+        .settings
+        .lock()
+        .map(|s| s.notify_task_complete)
+        .unwrap_or(true);
+
+    let completed = match state.activity_tracker.lock() {
+        Ok(mut tracker) => tracker.process_snapshot(snapshot, chrono::Utc::now()),
+        Err(_) => Vec::new(),
+    };
+
+    if !notify_enabled || completed.is_empty() {
+        return;
+    }
+
+    for ev in completed {
+        let title = format!("✓ {} 작업 완료", ev.provider_name);
+        let body = match &ev.project {
+            Some(proj) if !proj.is_empty() => format!("[{proj}] {}", ev.session_name),
+            _ => ev.session_name.clone(),
+        };
+        let _ = app.notification().builder().title(&title).body(&body).show();
+        let _ = app.emit("activity:completed", &ev);
+    }
+}
+
 #[tauri::command]
-async fn fetch_live_activities() -> Result<HashMap<String, ProviderActivity>, String> {
-    tokio::task::spawn_blocking(providers::activity::scan_all_live_activities)
+async fn fetch_live_activities(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, ProviderActivity>, String> {
+    let snapshot = tokio::task::spawn_blocking(providers::activity::scan_all_live_activities)
         .await
-        .map_err(|e| format!("작업 상태 조회 오류: {e}"))
+        .map_err(|e| format!("작업 상태 조회 오류: {e}"))?;
+    process_activity_snapshot(&app, &state, &snapshot);
+    Ok(snapshot)
 }

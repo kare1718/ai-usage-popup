@@ -1517,7 +1517,65 @@ input[type="range"] {
   pointer-events: none;
 }
 
-/* Live Working Activity Strip */
+/* Live Session List & Task Completion Banner */
+.completion-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: rgba(16, 185, 129, 0.16);
+  border-bottom: 1px solid rgba(52, 211, 153, 0.34);
+  font-size: 12px;
+  color: #ecfdf5;
+}
+
+.completion-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.completion-banner-icon {
+  color: #34d399;
+  flex-shrink: 0;
+}
+
+.completion-banner-label {
+  font-weight: 700;
+  color: #6ee7b7;
+  flex-shrink: 0;
+}
+
+.completion-banner-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.completion-dismiss-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #a7f3d0;
+  cursor: pointer;
+}
+
+.completion-dismiss-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
 .provider-row.is-working-card {
   border-color: rgba(34, 197, 94, 0.34);
 }
@@ -1526,8 +1584,14 @@ input[type="range"] {
   animation: mascotHop 0.44s steps(2, end) infinite;
 }
 
-.activity-strip {
+.activity-list {
   margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.activity-strip {
   padding: 5px 8px;
   border-radius: 7px;
   display: flex;
@@ -1543,9 +1607,9 @@ input[type="range"] {
   border: 1px solid rgba(34, 197, 94, 0.28);
 }
 
-.activity-strip.is-recent {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+.activity-strip.is-done {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
 }
 
 .activity-pulse {
@@ -1562,6 +1626,11 @@ input[type="range"] {
   animation: activityPulse 1.3s ease-in-out infinite;
 }
 
+.activity-done-icon {
+  color: #38bdf8;
+  flex-shrink: 0;
+}
+
 .activity-badge {
   flex-shrink: 0;
   font-size: 10.5px;
@@ -1573,6 +1642,10 @@ input[type="range"] {
   color: #4ade80;
 }
 
+.activity-strip.is-done .activity-badge {
+  color: #7dd3fc;
+}
+
 .activity-project {
   flex-shrink: 0;
   font-family: var(--font-mono);
@@ -1582,7 +1655,7 @@ input[type="range"] {
   background: rgba(49, 130, 246, 0.18);
   padding: 1px 5px;
   border-radius: 4px;
-  max-width: 115px;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1597,7 +1670,7 @@ input[type="range"] {
   min-width: 0;
 }
 
-.activity-strip.is-recent .activity-summary {
+.activity-strip.is-done .activity-summary {
   color: var(--text-secondary);
 }
 
