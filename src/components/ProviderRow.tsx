@@ -9,6 +9,7 @@ import {
   Terminal,
 } from "lucide-react";
 import type { ProviderUsage } from "../types";
+import { launchCliSetup } from "../api/tauri";
 import {
   formatResetCountdown,
   formatTokens,
@@ -290,20 +291,30 @@ export function ProviderRow({
           {showCliGuideInDrawer && cliGuide.command && (
             <div className="cli-guide-box">
               <div className="cli-guide-label">
-                <Terminal size={10} />
+                <Terminal size={11} />
                 <span>{cliGuide.step}</span>
               </div>
               <div className="cli-cmd-row">
                 <code className="cli-cmd-code">{cliGuide.command}</code>
-                <button
-                  type="button"
-                  className="cli-copy-btn"
-                  onClick={() => void handleCopyCommand(cliGuide.command)}
-                  title="명령어 복사"
-                >
-                  {copiedCmd ? <Check size={10} /> : <Copy size={10} />}
-                  {copiedCmd ? "복사됨" : "복사"}
-                </button>
+                <div className="cli-btn-group">
+                  <button
+                    type="button"
+                    className="cli-run-btn"
+                    onClick={() => void launchCliSetup(provider.id)}
+                    title="PowerShell을 열어 설치·로그인을 자동 실행합니다"
+                  >
+                    자동 연결
+                  </button>
+                  <button
+                    type="button"
+                    className="cli-copy-btn"
+                    onClick={() => void handleCopyCommand(cliGuide.command)}
+                    title="명령어 복사"
+                  >
+                    {copiedCmd ? <Check size={10} /> : <Copy size={10} />}
+                    {copiedCmd ? "복사됨" : "복사"}
+                  </button>
+                </div>
               </div>
             </div>
           )}

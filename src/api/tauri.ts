@@ -112,6 +112,11 @@ export async function sendTestNotification(): Promise<void> {
   await invoke("send_test_notification");
 }
 
+export async function launchCliSetup(providerId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("launch_cli_setup", { providerId });
+}
+
 export interface AvailableUpdate {
   version: string;
   body?: string;

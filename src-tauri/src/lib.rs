@@ -588,8 +588,130 @@ fn send_test_notification(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("알림 전송 실패: {e}"))
 }
 
+#[tauri::command]
+fn launch_cli_setup(provider_id: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use base64::Engine;
+        let script = match provider_id.as_str() {
+            "claude" => r#"
+Write-Host "=== TEAM 강인 AI 조교들 : Claude Code 연결 ===" -ForegroundColor Cyan
+$bin = (Get-Command claude -ErrorAction SilentlyContinue).Source
+if (-not $bin -and (Test-Path "$env:USERPROFILE\.local\bin\claude.exe")) { $bin = "$env:USERPROFILE\.local\bin\claude.exe" }
+if (-not $bin) {
+  Write-Host "Claude Code CLI를 설치합니다..." -ForegroundColor Yellow
+  irm https://claude.ai/install.ps1 | iex
+  $env:Path = [System.Environment]::GetEnvironmentVariable("Path","User") + ";" + [System.Environment]::GetEnvironmentVariable("Path","Machine")
+  $bin = (Get-Command claude -ErrorAction SilentlyContinue).Source
+  if (-not $bin -and (Test-Path "$env:USERPROFILE\.local\bin\claude.exe")) { $bin = "$env:USERPROFILE\.local\bin\claude.exe" }
+}
+Write-Host "`nClaude가 실행되면 /login 입력 후 브라우저에서 로그인하세요." -ForegroundColor Green
+if ($bin) { & $bin } else { Write-Host "새 PowerShell 창을 열고 claude 를 실행하세요." -ForegroundColor Yellow }
+"#,
+            "codex" => r#"
+Write-Host "=== TEAM 강인 AI 조교들 : OpenAI Codex 연결 ===" -ForegroundColor Cyan
+$cmd = Get-Command codex -ErrorAction SilentlyContinue
+if (-not $cmd) {
+  Write-Host "OpenAI Codex CLI를 설치합니다..." -ForegroundColor Yellow
+  npm install -g @openai/codex
+}
+Write-Host "`n브라우저 로그인을 진행합니다..." -ForegroundColor Green
+codex login
+"#,
+            "gemini" | "antigravity" => r#"
+Write-Host "=== TEAM 강인 AI 조교들 : Antigravity (agy) 연결 ===" -ForegroundColor Cyan
+$bin = (Get-Command agy -ErrorAction SilentlyContinue).Source
+if (-not $bin) {
+  foreach ($p in @("$env:LOCALAPPDATA\Antigravity\agy.exe", "$env:LOCALAPPDATA\Antigravity\bin\agy.exe", "$env:USERPROFILE\.local\bin\agy.exe")) {
+    if (Test-Path $p) { $bin = $p; break }
+  }
+}
+if (-not $bin) {
+  Write-Host "Antigravity CLI (agy)를 설치합니다..." -ForegroundColor Yellow
+  irm https://antigravity.google/cli/install.ps1 | iex
+  foreach ($p in @("$env:LOCALAPPDATA\Antigravity\agy.exe", "$env:LOCALAPPDATA\Antigravity\bin\agy.exe", "$env:USERPROFILE\.local\bin\agy.exe")) {
+    if (Test-Path $p) { $bin = $p; break }
+  }
+}
+Write-Host "`n1. Google OAuth 선택 -> 브라우저 로그인 -> 인증 코드 붙여넣기 후 /exit 로 종료하세요." -ForegroundColor Green
+if ($bin) { & $bin } else { Write-Host "새 PowerShell 창을 열고 agy 를 실행하세요." -ForegroundColor Yellow }
+"#,
+            "copilot" => r#"
+Write-Host "=== TEAM 강인 AI 조교들 : GitHub Copilot 연결 ===" -ForegroundColor Cyan
+$cmd = Get-Command gh -ErrorAction SilentlyContinue
+if (-not $cmd) {
+  Write-Host "GitHub CLI (gh)를 설치합니다..." -ForegroundColor Yellow
+  winget install --id GitHub.cli -e --accept-source-agreements --accept-package-agreements
+  $env:Path = [System.Environment]::GetEnvironmentVariable("Path","User") + ";" + [System.Environment]::GetEnvironmentVariable("Path","Machine")
+}
+Write-Host "`nGitHub.com -> HTTPS -> Login with a web browser 순서로 로그인하세요." -ForegroundColor Green
+gh auth login
+"#,
+            _ => return Err("지원하지 않는 AI 조교입니다.".to_string()),
+        };
+
+        let utf16_bytes: Vec<u8> = script
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_bytes);
+
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "TEAM 강인 CLI 연결",
+                "powershell.exe",
+                "-NoProfile",
+                "-NoExit",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .spawn()
+            .map_err(|e| format!("PowerShell 실행 실패: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = provider_id;
+        Err("자동 터미널 연결은 Windows에서만 지원됩니다.".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn cleanup_legacy_install_once() {
+    use std::path::PathBuf;
+    let Ok(local_app) = std::env::var("LOCALAPPDATA") else {
+        return;
+    };
+    let legacy_dir = PathBuf::from(&local_app).join("AI Usage Popup");
+    // Only remove if our current executable is NOT running from the legacy folder itself
+    let current_exe = std::env::current_exe().ok();
+    let running_in_legacy = current_exe
+        .as_ref()
+        .is_some_and(|p| p.starts_with(&legacy_dir));
+    if !running_in_legacy && legacy_dir.exists() {
+        let _ = std::fs::remove_dir_all(&legacy_dir);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let start_menu = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        let _ = std::fs::remove_file(start_menu.join("AI Usage Popup.lnk"));
+        let _ = std::fs::remove_dir_all(start_menu.join("AI Usage Popup"));
+    }
+    if let Some(desktop) = dirs::desktop_dir() {
+        let _ = std::fs::remove_file(desktop.join("AI Usage Popup.lnk"));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    std::thread::spawn(cleanup_legacy_install_once);
+
     let initial_settings = config::load_settings();
     let initial_shortcut = initial_settings.shortcut.clone();
     let initial_on_top = initial_settings.always_on_top;
@@ -774,6 +896,7 @@ pub fn run() {
             set_edge_peek,
             hide_to_tray,
             send_test_notification,
+            launch_cli_setup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TEAM 강인 AI 조교들");

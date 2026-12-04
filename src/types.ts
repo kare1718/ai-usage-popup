@@ -100,7 +100,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.2.1";
+export const APP_VERSION = "0.2.2";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,

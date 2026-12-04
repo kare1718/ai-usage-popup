@@ -15,6 +15,7 @@ import { APP_VERSION, type AppSettings } from "../types";
 import {
   deleteSecret,
   dockToEdge,
+  launchCliSetup,
   saveSecret,
   sendTestNotification,
 } from "../api/tauri";
@@ -494,49 +495,68 @@ export function SettingsPanel({
             <div className="cli-guide-card">
               <div className="cli-guide-header">
                 <Terminal size={12} />
-                <span>CLI 빠른 연결 명령어 (PowerShell)</span>
+                <span>CLI 자동 연결 · PowerShell 명령어</span>
               </div>
               {[
                 {
+                  id: "claude",
                   name: "Claude Code",
-                  note: "설치 후 claude 실행 → /login",
+                  note: "설치 후 /login",
                   cmd: "irm https://claude.ai/install.ps1 | iex",
                 },
                 {
+                  id: "codex",
                   name: "OpenAI Codex",
                   note: "설치 후 브라우저 로그인",
                   cmd: "npm i -g @openai/codex && codex login",
                 },
                 {
+                  id: "gemini",
                   name: "Antigravity (agy)",
-                  note: "설치 후 새 PowerShell에서 agy → Google 로그인",
+                  note: "설치 후 Google OAuth",
                   cmd: "irm https://antigravity.google/cli/install.ps1 | iex",
                 },
                 {
+                  id: "copilot",
                   name: "GitHub Copilot",
-                  note: "gh CLI 로그인 또는 VS Code Copilot 로그인",
+                  note: "gh CLI 또는 VS Code",
                   cmd: "gh auth login",
                 },
               ].map((item) => (
-                <div className="cli-guide-item" key={item.name}>
+                <div className="cli-guide-item" key={item.id}>
                   <div className="cli-guide-item-head">
                     <strong>{item.name}</strong>
                     <span>{item.note}</span>
                   </div>
                   <div className="cli-cmd-row">
                     <code className="cli-cmd-code">{item.cmd}</code>
-                    <button
-                      type="button"
-                      className="cli-copy-btn"
-                      onClick={() => {
-                        void navigator.clipboard
-                          .writeText(item.cmd)
-                          .then(() => showToast(`${item.name} 명령어를 복사했습니다.`));
-                      }}
-                    >
-                      <Copy size={10} />
-                      복사
-                    </button>
+                    <div className="cli-btn-group">
+                      <button
+                        type="button"
+                        className="cli-run-btn"
+                        onClick={() => {
+                          void launchCliSetup(item.id)
+                            .then(() =>
+                              showToast(`${item.name} 연결 터미널을 열었습니다.`),
+                            )
+                            .catch((e) => showToast(`실행 실패: ${String(e)}`));
+                        }}
+                      >
+                        자동 연결
+                      </button>
+                      <button
+                        type="button"
+                        className="cli-copy-btn"
+                        onClick={() => {
+                          void navigator.clipboard
+                            .writeText(item.cmd)
+                            .then(() => showToast(`${item.name} 명령어를 복사했습니다.`));
+                        }}
+                      >
+                        <Copy size={10} />
+                        복사
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
