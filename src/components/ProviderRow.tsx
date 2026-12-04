@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Terminal,
 } from "lucide-react";
-import type { ProviderUsage } from "../types";
+import type { ProviderActivity, ProviderUsage } from "../types";
 import { launchCliSetup } from "../api/tauri";
 import { type MascotMood, PixelMascot } from "./PixelMascot";
 import {
@@ -21,6 +21,7 @@ import {
 
 interface ProviderRowProps {
   provider: ProviderUsage;
+  activity?: ProviderActivity;
   warnThreshold: number;
   criticalThreshold: number;
   displayMode: "used" | "remaining";
@@ -88,6 +89,7 @@ function statusBadgeLabel(status: ProviderUsage["status"], source: string): stri
 
 export function ProviderRow({
   provider,
+  activity,
   warnThreshold,
   criticalThreshold,
   displayMode,
@@ -101,6 +103,7 @@ export function ProviderRow({
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const accent = getProviderAccent(provider.id);
+  const isWorking = activity?.state === "working";
   const isWarningStatus =
     provider.status === "expired" ||
     provider.status === "rate_limited" ||
@@ -125,7 +128,7 @@ export function ProviderRow({
       : null;
 
   const mascotMood: MascotMood = (() => {
-    if (provider.status === "not_configured") return "sleep";
+    if (provider.status === "not_configured" && !isWorking) return "sleep";
     if (provider.status === "expired" || provider.status === "error") return "critical";
     if (highestPct !== null) {
       if (highestPct >= criticalThreshold) return "critical";
@@ -159,7 +162,9 @@ export function ProviderRow({
 
   return (
     <section
-      className={`provider-row ${expanded ? "is-expanded" : ""}`}
+      className={`provider-row ${expanded ? "is-expanded" : ""} ${
+        isWorking ? "is-working-card" : ""
+      }`}
       aria-label={provider.name}
     >
       <div className="provider-header-wrap">
@@ -171,7 +176,12 @@ export function ProviderRow({
         >
           <div className="provider-title-group">
             {showMascots ? (
-              <PixelMascot providerId={provider.id} mood={mascotMood} size={24} />
+              <PixelMascot
+                providerId={provider.id}
+                mood={mascotMood}
+                size={24}
+                className={isWorking ? "is-working" : ""}
+              />
             ) : (
               <span
                 className="provider-dot"
@@ -214,6 +224,20 @@ export function ProviderRow({
           </button>
         )}
       </div>
+
+      {activity && (
+        <div
+          className={`activity-strip ${isWorking ? "is-working" : "is-recent"}`}
+          title={`${activity.project ? `[${activity.project}] ` : ""}${activity.summary}`}
+        >
+          <span className={`activity-pulse ${isWorking ? "is-working" : ""}`} />
+          <span className="activity-badge">{isWorking ? "작업 중" : "최근"}</span>
+          {activity.project && (
+            <span className="activity-project">{activity.project}</span>
+          )}
+          <span className="activity-summary">{activity.summary}</span>
+        </div>
+      )}
 
       {provider.windows.length > 0 ? (
         <div className="quota-list">

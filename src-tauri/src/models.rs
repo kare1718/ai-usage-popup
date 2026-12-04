@@ -149,6 +149,17 @@ impl Default for ServiceApiConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProviderActivity {
+    pub provider_id: String,
+    /// working | recent
+    pub state: String,
+    pub project: Option<String>,
+    pub summary: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub always_on_top: bool,
     pub opacity: f64,
@@ -175,6 +186,10 @@ pub struct AppSettings {
     pub font_size: String,
     #[serde(default = "default_true")]
     pub show_mascots: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    #[serde(default = "default_true")]
+    pub show_live_activity: bool,
     #[serde(default)]
     pub hide_unconfigured: bool,
     #[serde(default)]
@@ -207,6 +222,8 @@ impl Default for AppSettings {
             display_mode: "used".to_string(),
             font_size: "normal".to_string(),
             show_mascots: true,
+            auto_update: true,
+            show_live_activity: true,
             hide_unconfigured: false,
             window_x: None,
             window_y: None,

@@ -14,7 +14,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::models::{AppSettings, UsageDashboard};
+use crate::models::{AppSettings, ProviderActivity, UsageDashboard};
 use crate::providers::ProviderCache;
 
 const APP_DISPLAY_NAME: &str = "TEAM 강인 AI 조교들";
@@ -921,7 +921,15 @@ pub fn run() {
             hide_to_tray,
             send_test_notification,
             launch_cli_setup,
+            fetch_live_activities,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TEAM 강인 AI 조교들");
+}
+
+#[tauri::command]
+async fn fetch_live_activities() -> Result<HashMap<String, ProviderActivity>, String> {
+    tokio::task::spawn_blocking(providers::activity::scan_all_live_activities)
+        .await
+        .map_err(|e| format!("작업 상태 조회 오류: {e}"))
 }

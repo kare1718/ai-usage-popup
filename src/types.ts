@@ -78,6 +78,14 @@ export interface ServiceApiConfig {
   hasOpenaiAdminKey: boolean;
 }
 
+export interface ProviderActivity {
+  providerId: string;
+  state: "working" | "recent" | string;
+  project?: string | null;
+  summary: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   alwaysOnTop: boolean;
   opacity: number;
@@ -96,6 +104,8 @@ export interface AppSettings {
   displayMode: "used" | "remaining";
   fontSize: "normal" | "large";
   showMascots: boolean;
+  autoUpdate: boolean;
+  showLiveActivity: boolean;
   hideUnconfigured: boolean;
   windowX?: number | null;
   windowY?: number | null;
@@ -103,7 +113,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.3.1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -123,6 +133,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   displayMode: "used",
   fontSize: "normal",
   showMascots: true,
+  autoUpdate: true,
+  showLiveActivity: true,
   hideUnconfigured: false,
   windowX: null,
   windowY: null,

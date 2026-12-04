@@ -80,17 +80,17 @@ body,
 }
 
 .hud-shell.is-compact {
-  width: 340px;
+  width: 484px;
   height: 46px;
   border-radius: 23px;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  padding: 0 9px 0 14px;
+  padding: 0 9px 0 13px;
 }
 
 .hud-shell.is-compact.is-large-text {
-  width: 372px;
+  width: 524px;
 }
 
 .hud-shell.is-docked-right {
@@ -173,7 +173,7 @@ body,
 .compact-drag-area {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -183,22 +183,22 @@ body,
 .compact-items {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
 }
 
 .hud-shell.is-large-text .compact-items {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .compact-metric {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .compact-code {
@@ -1470,6 +1470,149 @@ input[type="range"] {
   gap: 9px;
 }
 
+/* Official TEAM KANG:IN Logo */
+.titlebar-brand-logo {
+  height: 26px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.hud-shell.is-large-text .titlebar-brand-logo {
+  height: 29px;
+}
+
+.titlebar-role-chip {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #93c5fd;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.compact-brand-logo {
+  height: 21px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.settings-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-brand-logo {
+  height: 22px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* Live Working Activity Strip */
+.provider-row.is-working-card {
+  border-color: rgba(34, 197, 94, 0.34);
+}
+
+.pixel-mascot.is-working {
+  animation: mascotHop 0.44s steps(2, end) infinite;
+}
+
+.activity-strip {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.activity-strip.is-working {
+  background: rgba(34, 197, 94, 0.11);
+  border: 1px solid rgba(34, 197, 94, 0.28);
+}
+
+.activity-strip.is-recent {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.activity-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+
+.activity-pulse.is-working {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+  animation: activityPulse 1.3s ease-in-out infinite;
+}
+
+.activity-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.activity-strip.is-working .activity-badge {
+  color: #4ade80;
+}
+
+.activity-project {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #bfdbfe;
+  background: rgba(49, 130, 246, 0.18);
+  padding: 1px 5px;
+  border-radius: 4px;
+  max-width: 115px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-summary {
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.activity-strip.is-recent .activity-summary {
+  color: var(--text-secondary);
+}
+
+@keyframes activityPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
 @keyframes mascotHop {
   0% {
     transform: translateY(0px);
@@ -1493,4 +1636,5 @@ input[type="range"] {
     opacity: 1;
   }
 }
+
 

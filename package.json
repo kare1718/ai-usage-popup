@@ -1,7 +1,7 @@
 {
   "name": "ai-usage-popup",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "TEAM 강인 AI 조교들 — Always-on-top desktop HUD for Claude Code, Codex, Antigravity, Copilot, and Service API usage",
   "type": "module",
   "scripts": {

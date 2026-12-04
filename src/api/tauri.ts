@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import {
   type AppSettings,
   DEFAULT_SETTINGS,
+  type ProviderActivity,
   type UsageDashboard,
   createPreviewDashboard,
 } from "../types";
@@ -115,6 +116,36 @@ export async function sendTestNotification(): Promise<void> {
 export async function launchCliSetup(providerId: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("launch_cli_setup", { providerId });
+}
+
+export async function fetchLiveActivities(): Promise<Record<string, ProviderActivity>> {
+  if (!isTauriRuntime()) {
+    const now = new Date().toISOString();
+    return {
+      claude: {
+        providerId: "claude",
+        state: "working",
+        project: "academy-manager",
+        summary: "파일 수정 · LoginPage.tsx",
+        updatedAt: now,
+      },
+      codex: {
+        providerId: "codex",
+        state: "working",
+        project: "space-scheduler",
+        summary: "명령 실행 · cargo test",
+        updatedAt: now,
+      },
+      antigravity: {
+        providerId: "antigravity",
+        state: "recent",
+        project: "ai-usage-popup",
+        summary: "실시간 작업 상태 표시 구현",
+        updatedAt: now,
+      },
+    };
+  }
+  return invoke<Record<string, ProviderActivity>>("fetch_live_activities");
 }
 
 export interface AvailableUpdate {

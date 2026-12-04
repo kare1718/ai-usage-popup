@@ -20,6 +20,7 @@ import {
   sendTestNotification,
 } from "../api/tauri";
 import { PixelMascot } from "./PixelMascot";
+import teamKanginLogo from "../assets/team-kangin-dark.png";
 
 interface SettingsPanelProps {
   settings: AppSettings;
@@ -151,7 +152,10 @@ export function SettingsPanel({
         <button type="button" className="icon-btn" onClick={onClose} title="돌아가기">
           <ArrowLeft size={14} />
         </button>
-        <span className="settings-heading">설정 · v{APP_VERSION}</span>
+        <span className="settings-heading">
+          <img src={teamKanginLogo} alt="TEAM KANG:IN" className="settings-brand-logo" />
+          설정 · v{APP_VERSION}
+        </span>
         <button
           type="button"
           className="save-pill-btn"
@@ -296,6 +300,30 @@ export function SettingsPanel({
                 type="checkbox"
                 checked={draft.showMascots}
                 onChange={(e) => setDraft({ ...draft, showMascots: e.target.checked })}
+              />
+            </label>
+
+            <label className="setting-row">
+              <div>
+                <div>실시간 작업 내용 표시</div>
+                <div className="setting-sub">각 AI가 지금 수정·실행 중인 프로젝트와 작업을 실시간 표시</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.showLiveActivity}
+                onChange={(e) => setDraft({ ...draft, showLiveActivity: e.target.checked })}
+              />
+            </label>
+
+            <label className="setting-row">
+              <div>
+                <div>새 버전 자동 업데이트</div>
+                <div className="setting-sub">업데이트가 출시되면 클릭 없이 자동 설치 후 재실행</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.autoUpdate}
+                onChange={(e) => setDraft({ ...draft, autoUpdate: e.target.checked })}
               />
             </label>
 

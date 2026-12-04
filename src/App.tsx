@@ -18,6 +18,7 @@ import {
   checkForAppUpdate,
   dockToEdge,
   fetchAllUsage,
+  fetchLiveActivities,
   getSettings,
   hideToTray,
   installAppUpdate,
@@ -29,6 +30,7 @@ import {
   setWindowSize,
   subscribeTrayEvents,
 } from "./api/tauri";
+import teamKanginLogo from "./assets/team-kangin-dark.png";
 import { PixelMascot } from "./components/PixelMascot";
 import { ProviderRow } from "./components/ProviderRow";
 import { ServiceApiSection } from "./components/ServiceApiSection";
@@ -37,6 +39,7 @@ import {
   APP_VERSION,
   type AppSettings,
   DEFAULT_SETTINGS,
+  type ProviderActivity,
   type UsageDashboard,
 } from "./types";
 import {
@@ -51,13 +54,14 @@ import {
 
 const NORMAL_FULL_WIDTH = 404;
 const LARGE_FULL_WIDTH = 436;
-const NORMAL_COMPACT_WIDTH = 340;
-const LARGE_COMPACT_WIDTH = 372;
+const NORMAL_COMPACT_WIDTH = 484;
+const LARGE_COMPACT_WIDTH = 524;
 const COMPACT_HEIGHT = 48;
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [dashboard, setDashboard] = useState<UsageDashboard | null>(null);
+  const [activities, setActivities] = useState<Record<string, ProviderActivity>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -73,6 +77,13 @@ export default function App() {
   const [updatingPct, setUpdatingPct] = useState<number | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
 
+  // Stable refs to keep update callbacks & timers clean
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const availableUpdateRef = useRef<AvailableUpdate | null>(null);
+  const isUpdatingRef = useRef<boolean>(false);
+  const autoUpdateAttemptedRef = useRef<string | null>(null);
+  const lastActivitiesJsonRef = useRef<string>("{}");
+
   // Wall edge auto-hide peek state
   const [isPeeking, setIsPeeking] = useState(false);
   const lastFullHeightRef = useRef<number>(540);
@@ -83,6 +94,14 @@ export default function App() {
   const isLargeText = settings.fontSize === "large";
   const fullWidth = isLargeText ? LARGE_FULL_WIDTH : NORMAL_FULL_WIDTH;
   const compactWidth = isLargeText ? LARGE_COMPACT_WIDTH : NORMAL_COMPACT_WIDTH;
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    availableUpdateRef.current = availableUpdate;
+  }, [availableUpdate]);
 
   const loadUsage = useCallback(async (force = false) => {
     setRefreshing(true);
@@ -113,36 +132,53 @@ export default function App() {
     }
   }, []);
 
-  const runUpdateCheck = useCallback(async (): Promise<string> => {
-    if (!inTauri) {
-      return `현재 최신 버전(v${APP_VERSION})입니다.`;
-    }
-    try {
-      const found = await checkForAppUpdate();
-      if (found) {
-        setAvailableUpdate(found);
-        return `새 버전 v${found.version} 업데이트가 있습니다!`;
-      }
-      setAvailableUpdate(null);
-      return `최신 버전(v${APP_VERSION})을 사용 중입니다.`;
-    } catch (e) {
-      return `업데이트 확인 오류: ${String(e)}`;
-    }
-  }, [inTauri]);
-
-  const handleInstallUpdate = useCallback(async () => {
-    if (!availableUpdate || isUpdating) return;
+  const handleInstallUpdate = useCallback(async (target?: AvailableUpdate) => {
+    const targetUpdate = target ?? availableUpdateRef.current;
+    if (!targetUpdate || isUpdatingRef.current) return;
+    isUpdatingRef.current = true;
     setIsUpdating(true);
     setUpdatingPct(0);
     setErrorMsg(null);
     try {
-      await installAppUpdate(availableUpdate, (pct) => setUpdatingPct(pct));
+      await installAppUpdate(targetUpdate, (pct) => setUpdatingPct(pct));
     } catch (e) {
+      isUpdatingRef.current = false;
       setIsUpdating(false);
       setUpdatingPct(null);
       setErrorMsg(`업데이트 설치 실패: ${String(e)}`);
     }
-  }, [availableUpdate, isUpdating]);
+  }, []);
+
+  const runUpdateCheck = useCallback(
+    async (triggerAuto = true): Promise<string> => {
+      if (!inTauri) {
+        return `현재 최신 버전(v${APP_VERSION})입니다.`;
+      }
+      try {
+        const found = await checkForAppUpdate();
+        if (found) {
+          availableUpdateRef.current = found;
+          setAvailableUpdate(found);
+          if (
+            triggerAuto &&
+            settingsRef.current.autoUpdate &&
+            autoUpdateAttemptedRef.current !== found.version
+          ) {
+            autoUpdateAttemptedRef.current = found.version;
+            void handleInstallUpdate(found);
+            return `새 버전 v${found.version} 자동 업데이트를 시작합니다...`;
+          }
+          return `새 버전 v${found.version} 업데이트가 있습니다!`;
+        }
+        availableUpdateRef.current = null;
+        setAvailableUpdate(null);
+        return `최신 버전(v${APP_VERSION})을 사용 중입니다.`;
+      } catch (e) {
+        return `업데이트 확인 오류: ${String(e)}`;
+      }
+    },
+    [inTauri, handleInstallUpdate],
+  );
 
   // Initial load: settings first, then usage
   useEffect(() => {
@@ -151,6 +187,7 @@ export default function App() {
       try {
         const s = await getSettings();
         if (!active) return;
+        settingsRef.current = s;
         setSettings(s);
       } catch {
         // Defaults
@@ -164,15 +201,15 @@ export default function App() {
     };
   }, [loadUsage]);
 
-  // Automatic update check: 5s after startup + every 6 hours
+  // Automatic update check & hands-free install: 4s after startup + every 60 minutes
   useEffect(() => {
     if (!inTauri) return;
     const initTimer = window.setTimeout(() => {
-      void runUpdateCheck();
-    }, 5_000);
+      void runUpdateCheck(true);
+    }, 4_000);
     const periodic = window.setInterval(() => {
-      void runUpdateCheck();
-    }, 6 * 3600 * 1000);
+      void runUpdateCheck(true);
+    }, 60 * 60 * 1000);
     return () => {
       window.clearTimeout(initTimer);
       window.clearInterval(periodic);
@@ -188,6 +225,42 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [settings.pollIntervalSec, loadUsage]);
 
+  // Lightweight 5s local activity polling (0 external network calls)
+  useEffect(() => {
+    if (!settings.showLiveActivity) {
+      if (lastActivitiesJsonRef.current !== "{}") {
+        lastActivitiesJsonRef.current = "{}";
+        setActivities({});
+      }
+      return;
+    }
+    if (isPeeking) return;
+
+    let cancelled = false;
+    const pollActivity = async () => {
+      try {
+        const next = await fetchLiveActivities();
+        if (cancelled) return;
+        const serialized = JSON.stringify(next);
+        if (serialized !== lastActivitiesJsonRef.current) {
+          lastActivitiesJsonRef.current = serialized;
+          setActivities(next);
+        }
+      } catch {
+        // Ignore transient local file read errors
+      }
+    };
+
+    void pollActivity();
+    const timer = window.setInterval(() => {
+      void pollActivity();
+    }, 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [settings.showLiveActivity, isPeeking]);
+
   // Local clock tick for countdowns & relative update labels (every 30s)
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -200,7 +273,7 @@ export default function App() {
     void subscribeTrayEvents(
       () => void loadUsage(true),
       (updated) => setSettings(updated),
-      () => void runUpdateCheck(),
+      () => void runUpdateCheck(true),
     ).then((fn) => {
       unlisten = fn;
     });
@@ -254,10 +327,12 @@ export default function App() {
     isPeeking,
     settings.compactMode,
     settings.fontSize,
+    settings.showLiveActivity,
     fullWidth,
     compactWidth,
     showSettings,
     dashboard,
+    activities,
     expandedId,
     serviceCollapsed,
     availableUpdate,
@@ -384,7 +459,11 @@ export default function App() {
   const visibleProviders = (() => {
     if (!settings.hideUnconfigured) return allProviders;
     const active = allProviders.filter(
-      (p) => p.status !== "not_configured" || p.windows.length > 0 || p.todayTokens > 0,
+      (p) =>
+        p.status !== "not_configured" ||
+        p.windows.length > 0 ||
+        p.todayTokens > 0 ||
+        (settings.showLiveActivity && activities[p.id]?.state === "working"),
     );
     return active.length > 0 ? active : allProviders;
   })();
@@ -451,7 +530,12 @@ export default function App() {
           onDoubleClick={handleToggleCompact}
         >
           <div className="compact-drag-area" data-tauri-drag-region>
-            <span className={`live-dot tone-${overallTone}`} />
+            <img
+              src={teamKanginLogo}
+              alt="TEAM KANG:IN"
+              className="compact-brand-logo"
+              data-tauri-drag-region
+            />
             <div className="compact-items" data-tauri-drag-region>
               {visibleProviders.map((p) => {
                 const topUsed =
@@ -472,18 +556,23 @@ export default function App() {
                         settings.criticalThreshold,
                       )
                     : "ok";
+                const act = settings.showLiveActivity ? activities[p.id] : undefined;
+                const isWorking = act?.state === "working";
+                const actNote = act
+                  ? ` · ${isWorking ? "작업 중" : "최근"}${act.project ? ` [${act.project}]` : ""} ${act.summary}`
+                  : "";
                 return (
                   <span
                     className="compact-metric"
                     key={p.id}
-                    title={`${p.name}${shown !== null ? `: ${shown}%` : ""}`}
+                    title={`${p.name}${shown !== null ? `: ${shown}%` : ""}${actNote}`}
                     data-tauri-drag-region
                   >
                     {settings.showMascots ? (
                       <PixelMascot
                         providerId={p.id}
                         mood={
-                          p.status === "not_configured"
+                          p.status === "not_configured" && !isWorking
                             ? "sleep"
                             : tone === "critical"
                               ? "critical"
@@ -492,6 +581,7 @@ export default function App() {
                                 : "happy"
                         }
                         size={14}
+                        className={isWorking ? "is-working" : ""}
                       />
                     ) : (
                       <span
@@ -571,7 +661,7 @@ export default function App() {
             settings={settings}
             onSave={handleSaveSettings}
             onSettingsChanged={setSettings}
-            onCheckUpdate={runUpdateCheck}
+            onCheckUpdate={() => runUpdateCheck(true)}
             onClose={() => setShowSettings(false)}
           />
         ) : (
@@ -582,25 +672,15 @@ export default function App() {
                 data-tauri-drag-region
                 onDoubleClick={handleToggleCompact}
               >
-                {settings.showMascots ? (
-                  <PixelMascot
-                    providerId="team"
-                    mood={
-                      overallTone === "critical"
-                        ? "critical"
-                        : overallTone === "warn"
-                          ? "warn"
-                          : "happy"
-                    }
-                    size={18}
-                    className="titlebar-mascot"
-                  />
-                ) : (
-                  <span className={`live-dot tone-${overallTone}`} />
-                )}
-                <h1 className="hud-title" data-tauri-drag-region>
-                  TEAM 강인 <span className="hud-title-sub" data-tauri-drag-region>AI 조교들</span>
-                </h1>
+                <img
+                  src={teamKanginLogo}
+                  alt="TEAM KANG:IN"
+                  className="titlebar-brand-logo"
+                  data-tauri-drag-region
+                />
+                <span className="titlebar-role-chip" data-tauri-drag-region>
+                  AI 조교들
+                </span>
               </div>
 
               <div className="titlebar-actions">
@@ -679,8 +759,8 @@ export default function App() {
                   <span>
                     {isUpdating
                       ? updatingPct !== null
-                        ? `v${availableUpdate.version} 설치 중 (${updatingPct}%)`
-                        : `v${availableUpdate.version} 다운로드 중...`
+                        ? `v${availableUpdate.version} 자동 업데이트 중 (${updatingPct}%)`
+                        : `v${availableUpdate.version} 자동 다운로드 중...`
                       : `새 버전 v${availableUpdate.version} 업데이트 가능`}
                   </span>
                 </div>
@@ -712,6 +792,9 @@ export default function App() {
                         <ProviderRow
                           key={provider.id}
                           provider={provider}
+                          activity={
+                            settings.showLiveActivity ? activities[provider.id] : undefined
+                          }
                           warnThreshold={settings.warnThreshold}
                           criticalThreshold={settings.criticalThreshold}
                           displayMode={settings.displayMode}
