@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { APP_VERSION, type AppSettings } from "../types";
 import {
+  type AvailableUpdate,
   deleteSecret,
   dockToEdge,
   launchCliSetup,
@@ -24,9 +25,14 @@ import teamKanginLogo from "../assets/team-kangin-dark.png";
 
 interface SettingsPanelProps {
   settings: AppSettings;
+  fixedHeight: number;
+  availableUpdate: AvailableUpdate | null;
+  isUpdating: boolean;
+  updatingPct: number | null;
   onSave: (next: AppSettings) => Promise<void>;
   onSettingsChanged: (next: AppSettings) => void;
   onCheckUpdate: () => Promise<string>;
+  onInstallUpdate: () => void;
   onClose: () => void;
 }
 
@@ -34,9 +40,14 @@ type TabId = "general" | "providers" | "service";
 
 export function SettingsPanel({
   settings,
+  fixedHeight,
+  availableUpdate,
+  isUpdating,
+  updatingPct,
   onSave,
   onSettingsChanged,
   onCheckUpdate,
+  onInstallUpdate,
   onClose,
 }: SettingsPanelProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -147,14 +158,14 @@ export function SettingsPanel({
   }
 
   return (
-    <div className="settings-panel">
-      <div className="settings-topbar">
+    <div className="settings-panel" style={{ height: fixedHeight }}>
+      <div className="settings-topbar" data-tauri-drag-region>
         <button type="button" className="icon-btn" onClick={onClose} title="돌아가기">
           <ArrowLeft size={14} />
         </button>
-        <span className="settings-heading">
+        <span className="settings-heading" data-tauri-drag-region>
           <img src={teamKanginLogo} alt="TEAM KANG:IN" className="settings-brand-logo" />
-          설정 · v{APP_VERSION}
+          설정
         </span>
         <button
           type="button"
@@ -165,6 +176,60 @@ export function SettingsPanel({
           <Check size={12} />
           {saving ? "저장 중" : "저장"}
         </button>
+      </div>
+
+      <div className="settings-update-strip">
+        <div className="settings-version-meta">
+          <span className="settings-version-tag">v{APP_VERSION}</span>
+          {availableUpdate ? (
+            <span className="settings-update-badge is-ready">
+              v{availableUpdate.version} 출시됨
+            </span>
+          ) : (
+            <span className="settings-update-badge">
+              {draft.autoUpdate ? "자동 업데이트 ON" : "수동 업데이트"}
+            </span>
+          )}
+        </div>
+        <div className="settings-quick-actions">
+          {availableUpdate ? (
+            <button
+              type="button"
+              className="quick-update-btn is-primary"
+              disabled={isUpdating}
+              onClick={onInstallUpdate}
+            >
+              <Download size={12} />
+              {isUpdating
+                ? updatingPct !== null
+                  ? `설치 중 ${updatingPct}%`
+                  : "다운로드 중..."
+                : "지금 설치"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="quick-update-btn"
+              disabled={checkingUpdate}
+              onClick={() => void handleManualUpdateCheck()}
+            >
+              <Download size={12} />
+              {checkingUpdate ? "확인 중..." : "업데이트 확인"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="quick-icon-btn"
+            title="Windows 테스트 알림 보내기"
+            onClick={() => {
+              sendTestNotification()
+                .then(() => showToast("테스트 알림을 보냈습니다."))
+                .catch((e) => showToast(`알림 실패: ${String(e)}`));
+            }}
+          >
+            <Bell size={13} />
+          </button>
+        </div>
       </div>
 
       <div className="settings-tabs" role="tablist">
@@ -435,30 +500,6 @@ export function SettingsPanel({
             <div className="setting-label-row">
               <span>단축키</span>
               <code className="kbd-chip">Ctrl+Shift+U · R · M</code>
-            </div>
-
-            <div className="setting-two-col">
-              <button
-                type="button"
-                className="secondary-btn"
-                disabled={checkingUpdate}
-                onClick={() => void handleManualUpdateCheck()}
-              >
-                <Download size={12} />
-                {checkingUpdate ? "확인 중..." : "업데이트 확인"}
-              </button>
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={() => {
-                  sendTestNotification()
-                    .then(() => showToast("테스트 알림을 보냈습니다."))
-                    .catch((e) => showToast(`알림 실패: ${String(e)}`));
-                }}
-              >
-                <Bell size={12} />
-                알림 테스트
-              </button>
             </div>
           </div>
         )}

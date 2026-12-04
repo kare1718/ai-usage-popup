@@ -69,6 +69,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsHeight, setSettingsHeight] = useState<number>(620);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [serviceCollapsed, setServiceCollapsed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -80,6 +81,8 @@ export default function App() {
   const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdate | null>(null);
   const [updatingPct, setUpdatingPct] = useState<number | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [footerUpdateLabel, setFooterUpdateLabel] = useState<string | null>(null);
+  const [checkingFooterUpdate, setCheckingFooterUpdate] = useState(false);
 
   // Stable refs to keep update callbacks & timers clean
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
@@ -325,10 +328,15 @@ export default function App() {
   }, [settings.edgeAutoHide, settings.compactMode, showSettings, isPeeking, fullWidth, compactWidth]);
 
   // Dynamically fit the frameless Tauri window to the rendered card size
+  // When Settings is open, keep window size completely locked so there is zero jumping across tabs!
   useEffect(() => {
     if (!inTauri || isPeeking) return;
     if (settings.compactMode && !showSettings) {
       void setWindowSize(compactWidth, COMPACT_HEIGHT);
+      return;
+    }
+    if (showSettings) {
+      void setWindowSize(fullWidth, Math.min(780, settingsHeight + 2));
       return;
     }
     const node = shellRef.current;
@@ -354,6 +362,7 @@ export default function App() {
     fullWidth,
     compactWidth,
     showSettings,
+    settingsHeight,
     dashboard,
     activities,
     completedNotice,
@@ -477,6 +486,36 @@ export default function App() {
     const saved = await saveSettings(next);
     setSettings(saved);
     await loadUsage(true);
+  }
+
+  function handleOpenSettings() {
+    const measured = shellRef.current
+      ? shellRef.current.clientHeight
+      : lastFullHeightRef.current - 2;
+    const locked = Math.min(776, Math.max(520, measured));
+    setSettingsHeight(locked);
+    setShowSettings(true);
+  }
+
+  async function handleFooterUpdateCheck() {
+    if (checkingFooterUpdate || isUpdating) return;
+    setCheckingFooterUpdate(true);
+    setFooterUpdateLabel("확인 중...");
+    try {
+      const msg = await runUpdateCheck(true);
+      if (msg.includes("최신 버전")) {
+        setFooterUpdateLabel("최신 버전 ✓");
+      } else if (msg.includes("자동 업데이트")) {
+        setFooterUpdateLabel("업데이트 시작");
+      } else if (msg.includes("오류")) {
+        setFooterUpdateLabel("확인 실패");
+      } else {
+        setFooterUpdateLabel(null);
+      }
+      window.setTimeout(() => setFooterUpdateLabel(null), 2600);
+    } finally {
+      setCheckingFooterUpdate(false);
+    }
   }
 
   const allProviders = dashboard?.providers ?? [];
@@ -686,9 +725,14 @@ export default function App() {
         {showSettings ? (
           <SettingsPanel
             settings={settings}
+            fixedHeight={settingsHeight}
+            availableUpdate={availableUpdate}
+            isUpdating={isUpdating}
+            updatingPct={updatingPct}
             onSave={handleSaveSettings}
             onSettingsChanged={setSettings}
             onCheckUpdate={() => runUpdateCheck(true)}
+            onInstallUpdate={() => void handleInstallUpdate()}
             onClose={() => setShowSettings(false)}
           />
         ) : (
@@ -763,7 +807,7 @@ export default function App() {
                 <button
                   type="button"
                   className="icon-btn"
-                  onClick={() => setShowSettings(true)}
+                  onClick={handleOpenSettings}
                   title="설정"
                 >
                   <Settings size={14} />
@@ -873,7 +917,7 @@ export default function App() {
                       usage={dashboard.serviceApi}
                       collapsed={serviceCollapsed}
                       onToggleCollapse={() => setServiceCollapsed((v) => !v)}
-                      onOpenSettings={() => setShowSettings(true)}
+                      onOpenSettings={handleOpenSettings}
                     />
                   )}
                 </>
@@ -882,9 +926,17 @@ export default function App() {
 
             <footer className="hud-footer" data-tauri-drag-region>
               <span data-tauri-drag-region>Ctrl+Shift+U · 벽면 자석</span>
-              <span data-tauri-drag-region>
-                {dashboard?.fetchedAt ? `${formatRelativeTime(dashboard.fetchedAt, nowMs)} · ` : ""}
-                v{APP_VERSION}
+              <span className="hud-footer-right" data-tauri-drag-region>
+                {dashboard?.fetchedAt ? `${formatRelativeTime(dashboard.fetchedAt, nowMs)} ·` : ""}
+                <button
+                  type="button"
+                  className="footer-version-btn"
+                  disabled={checkingFooterUpdate || isUpdating}
+                  onClick={() => void handleFooterUpdateCheck()}
+                  title="클릭하여 새 버전 업데이트 확인"
+                >
+                  {footerUpdateLabel ?? `v${APP_VERSION}`}
+                </button>
               </span>
             </footer>
           </>

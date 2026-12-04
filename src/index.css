@@ -991,7 +991,7 @@ body,
 
 /* Footer */
 .hud-footer {
-  padding: 8px 13px;
+  padding: 7px 13px;
   background: rgba(255, 255, 255, 0.028);
   border-top: 1px solid var(--border-subtle);
   display: flex;
@@ -1001,6 +1001,39 @@ body,
   font-weight: 500;
   color: var(--text-muted);
   cursor: grab;
+}
+
+.hud-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.footer-version-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.footer-version-btn:hover {
+  background: rgba(49, 130, 246, 0.16);
+  border-color: rgba(49, 130, 246, 0.35);
+  color: #bfdbfe;
+}
+
+.footer-version-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
 }
 
 .loading-state,
@@ -1017,26 +1050,128 @@ body,
   font-weight: 600;
 }
 
-/* Settings Panel */
+/* Settings Panel (locked height — zero window jump across tabs) */
 .settings-panel {
   display: flex;
   flex-direction: column;
-  max-height: 620px;
+  width: 100%;
+  overflow: hidden;
   position: relative;
 }
 
 .settings-topbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 10px 12px;
   background: rgba(255, 255, 255, 0.035);
   border-bottom: 1px solid var(--border-hairline);
+  cursor: grab;
 }
 
 .settings-heading {
   font-size: 14px;
   font-weight: 700;
+}
+
+.settings-update-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(49, 130, 246, 0.08);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-version-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-version-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.settings-update-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.settings-update-badge.is-ready {
+  color: #93c5fd;
+  background: rgba(49, 130, 246, 0.24);
+}
+
+.settings-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.quick-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.quick-update-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.quick-update-btn.is-primary {
+  border-color: transparent;
+  background: var(--accent-action);
+  color: #ffffff;
+}
+
+.quick-update-btn.is-primary:hover {
+  background: #2563eb;
+}
+
+.quick-update-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.quick-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 27px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.quick-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
 }
 
 .save-pill-btn {
@@ -1062,10 +1197,11 @@ body,
 }
 
 .settings-tabs {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 5px;
-  padding: 9px 11px 0;
+  padding: 9px 11px 4px;
 }
 
 .tab-btn {
@@ -1093,9 +1229,10 @@ body,
 }
 
 .settings-scroll {
-  padding: 12px 14px 16px;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 14px 16px;
   overflow-y: auto;
-  max-height: 490px;
 }
 
 .settings-scroll::-webkit-scrollbar {
