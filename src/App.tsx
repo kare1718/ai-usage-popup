@@ -29,6 +29,7 @@ import {
   setWindowSize,
   subscribeTrayEvents,
 } from "./api/tauri";
+import { PixelMascot } from "./components/PixelMascot";
 import { ProviderRow } from "./components/ProviderRow";
 import { ServiceApiSection } from "./components/ServiceApiSection";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -478,13 +479,29 @@ export default function App() {
                     title={`${p.name}${shown !== null ? `: ${shown}%` : ""}`}
                     data-tauri-drag-region
                   >
-                    <span
-                      className="compact-code"
-                      style={{ color: getProviderAccent(p.id) }}
-                      data-tauri-drag-region
-                    >
-                      {getProviderShortCode(p.id)}
-                    </span>
+                    {settings.showMascots ? (
+                      <PixelMascot
+                        providerId={p.id}
+                        mood={
+                          p.status === "not_configured"
+                            ? "sleep"
+                            : tone === "critical"
+                              ? "critical"
+                              : tone === "warn"
+                                ? "warn"
+                                : "happy"
+                        }
+                        size={14}
+                      />
+                    ) : (
+                      <span
+                        className="compact-code"
+                        style={{ color: getProviderAccent(p.id) }}
+                        data-tauri-drag-region
+                      >
+                        {getProviderShortCode(p.id)}
+                      </span>
+                    )}
                     <span className={`compact-val tone-${tone}`} data-tauri-drag-region>
                       {shown !== null
                         ? `${shown}%`
@@ -565,11 +582,25 @@ export default function App() {
                 data-tauri-drag-region
                 onDoubleClick={handleToggleCompact}
               >
-                <span className={`live-dot tone-${overallTone}`} />
+                {settings.showMascots ? (
+                  <PixelMascot
+                    providerId="team"
+                    mood={
+                      overallTone === "critical"
+                        ? "critical"
+                        : overallTone === "warn"
+                          ? "warn"
+                          : "happy"
+                    }
+                    size={18}
+                    className="titlebar-mascot"
+                  />
+                ) : (
+                  <span className={`live-dot tone-${overallTone}`} />
+                )}
                 <h1 className="hud-title" data-tauri-drag-region>
                   TEAM 강인 <span className="hud-title-sub" data-tauri-drag-region>AI 조교들</span>
                 </h1>
-                {!inTauri && <span className="preview-tag">미리보기</span>}
               </div>
 
               <div className="titlebar-actions">
@@ -684,6 +715,7 @@ export default function App() {
                           warnThreshold={settings.warnThreshold}
                           criticalThreshold={settings.criticalThreshold}
                           displayMode={settings.displayMode}
+                          showMascots={settings.showMascots}
                           expanded={expandedId === provider.id}
                           onToggleExpand={() =>
                             setExpandedId((prev) =>

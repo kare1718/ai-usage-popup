@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { ProviderUsage } from "../types";
 import { launchCliSetup } from "../api/tauri";
+import { type MascotMood, PixelMascot } from "./PixelMascot";
 import {
   formatResetCountdown,
   formatTokens,
@@ -23,6 +24,7 @@ interface ProviderRowProps {
   warnThreshold: number;
   criticalThreshold: number;
   displayMode: "used" | "remaining";
+  showMascots: boolean;
   expanded: boolean;
   onToggleExpand: () => void;
   onRefreshToken?: (providerId: string) => void;
@@ -43,11 +45,23 @@ function getCliQuickGuide(providerId: string, status: ProviderUsage["status"]): 
         : { step: "설치 후 claude 실행 → /login", command: "irm https://claude.ai/install.ps1 | iex" };
     case "codex":
       return { step: "설치 후 브라우저 로그인", command: "npm i -g @openai/codex && codex login" };
-    case "gemini":
+    case "antigravity":
       return {
         step: "Antigravity CLI 설치 후 agy 실행 → Google 로그인",
         command: "irm https://antigravity.google/cli/install.ps1 | iex",
       };
+    case "gemini":
+      return {
+        step: "Gemini CLI 설치 후 로그인 (개인 AI Pro는 위 Antigravity 사용)",
+        command: "npm i -g @google/gemini-cli && gemini",
+      };
+    case "grok":
+      return status === "expired"
+        ? { step: "Grok 토큰 재로그인", command: "grok login" }
+        : {
+            step: "Grok Build CLI 설치 후 grok login",
+            command: "irm https://x.ai/cli/install.ps1 | iex",
+          };
     case "copilot":
       return { step: "GitHub CLI 로그인 (또는 VS Code Copilot 로그인)", command: "gh auth login" };
     default:
@@ -77,6 +91,7 @@ export function ProviderRow({
   warnThreshold,
   criticalThreshold,
   displayMode,
+  showMascots,
   expanded,
   onToggleExpand,
   onRefreshToken,
@@ -94,7 +109,7 @@ export function ProviderRow({
   const canRefreshToken =
     Boolean(onRefreshToken) &&
     ((provider.id === "claude" && provider.status === "expired") ||
-      (provider.id === "gemini" &&
+      (provider.id === "antigravity" &&
         (provider.source === "수동 조회" || provider.source === "agy CLI")));
 
   const actionLabel = provider.id === "claude" ? "갱신" : "조회";
@@ -109,10 +124,21 @@ export function ProviderRow({
       ? Math.max(...provider.windows.map((w) => w.usedPercent))
       : null;
 
+  const mascotMood: MascotMood = (() => {
+    if (provider.status === "not_configured") return "sleep";
+    if (provider.status === "expired" || provider.status === "error") return "critical";
+    if (highestPct !== null) {
+      if (highestPct >= criticalThreshold) return "critical";
+      if (highestPct >= warnThreshold) return "warn";
+    }
+    if (provider.status === "rate_limited") return "warn";
+    return "happy";
+  })();
+
   const showTodayTokenLine =
     provider.todayTokens > 0 ||
     provider.todayRequests > 0 ||
-    (provider.id !== "gemini" && provider.id !== "copilot");
+    (provider.id !== "antigravity" && provider.id !== "copilot");
 
   const cliGuide = getCliQuickGuide(provider.id, provider.status);
   const showCliGuideInDrawer =
@@ -134,7 +160,6 @@ export function ProviderRow({
   return (
     <section
       className={`provider-row ${expanded ? "is-expanded" : ""}`}
-      style={{ "--provider-accent": accent } as React.CSSProperties}
       aria-label={provider.name}
     >
       <div className="provider-header-wrap">
@@ -145,11 +170,15 @@ export function ProviderRow({
           aria-expanded={expanded}
         >
           <div className="provider-title-group">
-            <span
-              className="provider-dot"
-              style={{ backgroundColor: accent }}
-              aria-hidden="true"
-            />
+            {showMascots ? (
+              <PixelMascot providerId={provider.id} mood={mascotMood} size={24} />
+            ) : (
+              <span
+                className="provider-dot"
+                style={{ backgroundColor: accent }}
+                aria-hidden="true"
+              />
+            )}
             <span className="provider-name">{provider.name}</span>
             {provider.plan && <span className="plan-tag">{provider.plan}</span>}
           </div>

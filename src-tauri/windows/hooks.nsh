@@ -1,6 +1,7 @@
 !macro NSIS_HOOK_PREINSTALL
-  ; Stop any running legacy AI Usage Popup instance before installing
+  ; Stop any running legacy AI Usage Popup instance (installed or portable) before installing
   nsExec::Exec 'taskkill /F /IM "ai-usage-popup.exe"'
+  nsExec::Exec 'taskkill /F /IM "ai-usage-popup-portable.exe"'
   Sleep 400
 
   ; Silently uninstall legacy "AI Usage Popup" (v0.1.x) if installed via NSIS

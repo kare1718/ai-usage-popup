@@ -14,7 +14,7 @@ export type ProviderStatus =
   | "error";
 
 export interface ProviderUsage {
-  id: "claude" | "codex" | "gemini" | "copilot" | string;
+  id: "claude" | "codex" | "antigravity" | "gemini" | "grok" | "copilot" | string;
   name: string;
   status: ProviderStatus;
   source: string;
@@ -62,7 +62,9 @@ export interface UsageDashboard {
 export interface EnabledProviders {
   claude: boolean;
   codex: boolean;
+  antigravity: boolean;
   gemini: boolean;
+  grok: boolean;
   copilot: boolean;
 }
 
@@ -93,6 +95,7 @@ export interface AppSettings {
   dockedEdge: "none" | "left" | "right";
   displayMode: "used" | "remaining";
   fontSize: "normal" | "large";
+  showMascots: boolean;
   hideUnconfigured: boolean;
   windowX?: number | null;
   windowY?: number | null;
@@ -100,7 +103,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.2.2";
+export const APP_VERSION = "0.3.0";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -119,13 +122,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dockedEdge: "right",
   displayMode: "used",
   fontSize: "normal",
+  showMascots: true,
   hideUnconfigured: false,
   windowX: null,
   windowY: null,
   enabledProviders: {
     claude: true,
     codex: true,
+    antigravity: true,
     gemini: true,
+    grok: true,
     copilot: true,
   },
   serviceApiConfig: {
@@ -188,7 +194,7 @@ export function createPreviewDashboard(): UsageDashboard {
         fetchedAt: now.toISOString(),
       },
       {
-        id: "gemini",
+        id: "antigravity",
         name: "Antigravity",
         status: "ok",
         source: "agy CLI",
@@ -205,6 +211,45 @@ export function createPreviewDashboard(): UsageDashboard {
         monthTokens: 0,
         monthCostUsd: null,
         detail: "공식 agy CLI 조회 결과 (자동 반복 폴링 미사용)",
+        fetchedAt: now.toISOString(),
+      },
+      {
+        id: "gemini",
+        name: "Gemini",
+        status: "ok",
+        source: "Gemini API",
+        plan: "Workspace",
+        windows: [
+          { label: "Pro 한도", usedPercent: 35, resetsAt: in2h, windowMinutes: 1440 },
+          { label: "Flash 한도", usedPercent: 12, resetsAt: in2h, windowMinutes: 1440 },
+        ],
+        todayTokens: 410_000,
+        todayCostUsd: 0.32,
+        todayRequests: 11,
+        weekTokens: 2_900_000,
+        weekCostUsd: 2.1,
+        monthTokens: 11_400_000,
+        monthCostUsd: 8.4,
+        detail: "Gemini CLI OAuth 실시간 한도 조회",
+        fetchedAt: now.toISOString(),
+      },
+      {
+        id: "grok",
+        name: "Grok",
+        status: "ok",
+        source: "Grok CLI API",
+        plan: "SuperGrok",
+        windows: [
+          { label: "주간 크레딧", usedPercent: 78, resetsAt: in3d, windowMinutes: 10080 },
+        ],
+        todayTokens: 640_000,
+        todayCostUsd: 0.9,
+        todayRequests: 9,
+        weekTokens: 4_800_000,
+        weekCostUsd: 6.4,
+        monthTokens: 14_200_000,
+        monthCostUsd: 19.8,
+        detail: "Grok Build 58% · Grok Chat 20% · 충전 잔액 $14.46",
         fetchedAt: now.toISOString(),
       },
       {

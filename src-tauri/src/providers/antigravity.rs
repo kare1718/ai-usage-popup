@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::models::{ProviderUsage, QuotaWindow};
-use crate::providers::{gemini, home_dir, now_iso, ProviderCache};
+use crate::providers::{home_dir, now_iso, ProviderCache};
 
 const CACHE_KEY: &str = "antigravity";
 static AGY_STARTUP_DONE: AtomicBool = AtomicBool::new(false);
@@ -649,7 +649,7 @@ pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, S
     }
 
     let usage = ProviderUsage {
-        id: "gemini".to_string(),
+        id: "antigravity".to_string(),
         name: "Antigravity".to_string(),
         status: "ok".to_string(),
         source: "agy CLI".to_string(),
@@ -772,7 +772,7 @@ async fn probe_candidate(
     None
 }
 
-pub async fn fetch_antigravity_or_gemini_usage(
+pub async fn fetch_antigravity_usage(
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
@@ -787,7 +787,7 @@ pub async fn fetch_antigravity_or_gemini_usage(
         for cand in &candidates {
             if let Some((plan, windows)) = probe_candidate(&loopback_client, cand).await {
                 let usage = ProviderUsage {
-                    id: "gemini".to_string(),
+                    id: "antigravity".to_string(),
                     name: "Antigravity".to_string(),
                     status: "ok".to_string(),
                     source: "로컬 서버".to_string(),
@@ -832,16 +832,9 @@ pub async fn fetch_antigravity_or_gemini_usage(
         return cached;
     }
 
-    // 4) Fallback to legacy Gemini CLI local logs if present
-    let gemini_local = gemini::fetch_gemini_usage().await;
-    if gemini_local.status != "not_configured" {
-        cache.put(CACHE_KEY, gemini_local.clone(), None);
-        return gemini_local;
-    }
-
     let installed = has_local_antigravity_install();
     let waiting = ProviderUsage {
-        id: "gemini".to_string(),
+        id: "antigravity".to_string(),
         name: "Antigravity".to_string(),
         status: "not_configured".to_string(),
         source: if has_agy {
@@ -866,7 +859,7 @@ pub async fn fetch_antigravity_or_gemini_usage(
         } else if installed {
             "Antigravity 설치됨(v2.34+ 로컬 API 비공개) — 공식 agy CLI 설치·로그인 시 한도가 자동 표시됩니다.".to_string()
         } else {
-            "Antigravity 데스크톱 실행 또는 공식 agy CLI 설치 시 한도가 표시됩니다.".to_string()
+            "Antigravity 데스크톱 실행 또는 공식 agy CLI 설치 시 Gemini·Claude·Argon 한도가 표시됩니다.".to_string()
         }),
         fetched_at: now_iso(),
     };

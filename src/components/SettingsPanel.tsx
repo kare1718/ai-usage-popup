@@ -19,6 +19,7 @@ import {
   saveSecret,
   sendTestNotification,
 } from "../api/tauri";
+import { PixelMascot } from "./PixelMascot";
 
 interface SettingsPanelProps {
   settings: AppSettings;
@@ -287,6 +288,18 @@ export function SettingsPanel({
             </div>
 
             <label className="setting-row">
+              <div>
+                <div>도트 캐릭터 표시</div>
+                <div className="setting-sub">사용량 상태에 따라 표정이 변하는 픽셀 조교 캐릭터</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.showMascots}
+                onChange={(e) => setDraft({ ...draft, showMascots: e.target.checked })}
+              />
+            </label>
+
+            <label className="setting-row">
               <span>미연결 AI 자동 숨김</span>
               <input
                 type="checkbox"
@@ -410,87 +423,63 @@ export function SettingsPanel({
 
         {tab === "providers" && (
           <div className="settings-group">
-            <label className="setting-row">
-              <div>
-                <div>Claude Code</div>
-                <div className="setting-sub">
-                  5시간 · 주간 한도 (자격 증명 관리자 &amp; .credentials.json)
+            {(
+              [
+                {
+                  key: "claude",
+                  name: "Claude Code",
+                  sub: "5시간 · 주간 한도 (자격 증명 관리자 & .credentials.json)",
+                },
+                {
+                  key: "codex",
+                  name: "OpenAI Codex",
+                  sub: "5시간 · 주간 한도 (.codex/auth.json & rollout)",
+                },
+                {
+                  key: "antigravity",
+                  name: "Antigravity",
+                  sub: "Gemini 5시간·주간 · Claude·GPT · Argon (로컬 서버 / agy CLI)",
+                },
+                {
+                  key: "gemini",
+                  name: "Gemini",
+                  sub: "Pro · Flash 실시간 한도 (Workspace/기업 CLI OAuth & 로컬 세션)",
+                },
+                {
+                  key: "grok",
+                  name: "Grok",
+                  sub: "SuperGrok 주간 크레딧 · 충전 잔액 (Grok Build CLI & 로컬 로그)",
+                },
+                {
+                  key: "copilot",
+                  name: "GitHub Copilot",
+                  sub: "월간 프리미엄 요청 · 채팅 한도 (apps.json / gh)",
+                },
+              ] as const
+            ).map((item) => (
+              <label className="setting-row" key={item.key}>
+                <div className="setting-provider-label">
+                  <PixelMascot providerId={item.key} mood="happy" size={20} />
+                  <div>
+                    <div>{item.name}</div>
+                    <div className="setting-sub">{item.sub}</div>
+                  </div>
                 </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.enabledProviders.claude}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    enabledProviders: {
-                      ...draft.enabledProviders,
-                      claude: e.target.checked,
-                    },
-                  })
-                }
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>OpenAI Codex</div>
-                <div className="setting-sub">5시간 · 주간 한도 (.codex/auth.json &amp; rollout)</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.enabledProviders.codex}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    enabledProviders: {
-                      ...draft.enabledProviders,
-                      codex: e.target.checked,
-                    },
-                  })
-                }
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>Antigravity / Gemini</div>
-                <div className="setting-sub">로컬 언어 서버 · 공식 agy CLI · Gemini 로그</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.enabledProviders.gemini}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    enabledProviders: {
-                      ...draft.enabledProviders,
-                      gemini: e.target.checked,
-                    },
-                  })
-                }
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>GitHub Copilot</div>
-                <div className="setting-sub">월간 프리미엄 요청 · 채팅 한도 (apps.json / gh)</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.enabledProviders.copilot}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    enabledProviders: {
-                      ...draft.enabledProviders,
-                      copilot: e.target.checked,
-                    },
-                  })
-                }
-              />
-            </label>
+                <input
+                  type="checkbox"
+                  checked={draft.enabledProviders[item.key]}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enabledProviders: {
+                        ...draft.enabledProviders,
+                        [item.key]: e.target.checked,
+                      },
+                    })
+                  }
+                />
+              </label>
+            ))}
 
             <div className="cli-guide-card">
               <div className="cli-guide-header">
@@ -511,10 +500,22 @@ export function SettingsPanel({
                   cmd: "npm i -g @openai/codex && codex login",
                 },
                 {
-                  id: "gemini",
+                  id: "antigravity",
                   name: "Antigravity (agy)",
-                  note: "설치 후 Google OAuth",
+                  note: "개인 Gemini 포함 · Google OAuth",
                   cmd: "irm https://antigravity.google/cli/install.ps1 | iex",
+                },
+                {
+                  id: "gemini",
+                  name: "Gemini CLI",
+                  note: "Workspace · 기업 계정용",
+                  cmd: "npm i -g @google/gemini-cli && gemini",
+                },
+                {
+                  id: "grok",
+                  name: "Grok Build",
+                  note: "설치 후 grok login (X/SuperGrok)",
+                  cmd: "irm https://x.ai/cli/install.ps1 | iex",
                 },
                 {
                   id: "copilot",

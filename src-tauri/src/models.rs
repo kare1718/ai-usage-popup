@@ -92,7 +92,11 @@ pub struct EnabledProviders {
     #[serde(default = "default_true")]
     pub codex: bool,
     #[serde(default = "default_true")]
+    pub antigravity: bool,
+    #[serde(default = "default_true")]
     pub gemini: bool,
+    #[serde(default = "default_true")]
+    pub grok: bool,
     #[serde(default = "default_true")]
     pub copilot: bool,
 }
@@ -102,7 +106,9 @@ impl Default for EnabledProviders {
         Self {
             claude: true,
             codex: true,
+            antigravity: true,
             gemini: true,
+            grok: true,
             copilot: true,
         }
     }
@@ -167,6 +173,8 @@ pub struct AppSettings {
     /// normal | large
     #[serde(default = "default_font_size")]
     pub font_size: String,
+    #[serde(default = "default_true")]
+    pub show_mascots: bool,
     #[serde(default)]
     pub hide_unconfigured: bool,
     #[serde(default)]
@@ -198,6 +206,7 @@ impl Default for AppSettings {
             docked_edge: "right".to_string(),
             display_mode: "used".to_string(),
             font_size: "normal".to_string(),
+            show_mascots: true,
             hide_unconfigured: false,
             window_x: None,
             window_y: None,

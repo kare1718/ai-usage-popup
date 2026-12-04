@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-popup"
-version = "0.2.2"
+version = "0.3.0"
 description = "TEAM 강인 AI 조교들 — Always-on-top desktop HUD for AI coding limits and API costs"
 authors = ["kare1718"]
 edition = "2021"

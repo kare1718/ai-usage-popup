@@ -618,7 +618,7 @@ if (-not $cmd) {
 Write-Host "`n브라우저 로그인을 진행합니다..." -ForegroundColor Green
 codex login
 "#,
-            "gemini" | "antigravity" => r#"
+            "antigravity" => r#"
 Write-Host "=== TEAM 강인 AI 조교들 : Antigravity (agy) 연결 ===" -ForegroundColor Cyan
 $bin = (Get-Command agy -ErrorAction SilentlyContinue).Source
 if (-not $bin) {
@@ -635,6 +635,30 @@ if (-not $bin) {
 }
 Write-Host "`n1. Google OAuth 선택 -> 브라우저 로그인 -> 인증 코드 붙여넣기 후 /exit 로 종료하세요." -ForegroundColor Green
 if ($bin) { & $bin } else { Write-Host "새 PowerShell 창을 열고 agy 를 실행하세요." -ForegroundColor Yellow }
+"#,
+            "gemini" => r#"
+Write-Host "=== TEAM 강인 AI 조교들 : Gemini CLI 연결 ===" -ForegroundColor Cyan
+Write-Host "(참고: 개인 Google AI Pro 계정은 Antigravity(agy)에서 Gemini 한도가 표시됩니다.)" -ForegroundColor DarkYellow
+$cmd = Get-Command gemini -ErrorAction SilentlyContinue
+if (-not $cmd) {
+  Write-Host "Gemini CLI를 설치합니다..." -ForegroundColor Yellow
+  npm install -g @google/gemini-cli
+}
+Write-Host "`nGemini CLI가 실행되면 Google 계정으로 로그인하세요." -ForegroundColor Green
+gemini
+"#,
+            "grok" => r#"
+Write-Host "=== TEAM 강인 AI 조교들 : Grok Build CLI 연결 ===" -ForegroundColor Cyan
+$bin = (Get-Command grok -ErrorAction SilentlyContinue).Source
+if (-not $bin -and (Test-Path "$env:USERPROFILE\.grok\bin\grok.exe")) { $bin = "$env:USERPROFILE\.grok\bin\grok.exe" }
+if (-not $bin) {
+  Write-Host "Grok Build CLI를 설치합니다..." -ForegroundColor Yellow
+  irm https://x.ai/cli/install.ps1 | iex
+  $env:Path = "$env:USERPROFILE\.grok\bin;" + $env:Path
+  if (Test-Path "$env:USERPROFILE\.grok\bin\grok.exe") { $bin = "$env:USERPROFILE\.grok\bin\grok.exe" }
+}
+Write-Host "`n브라우저가 열리면 X / SuperGrok 계정으로 로그인하세요." -ForegroundColor Green
+if ($bin) { & $bin login } else { Write-Host "새 PowerShell 창을 열고 grok login 을 실행하세요." -ForegroundColor Yellow }
 "#,
             "copilot" => r#"
 Write-Host "=== TEAM 강인 AI 조교들 : GitHub Copilot 연결 ===" -ForegroundColor Cyan

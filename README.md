@@ -4,19 +4,21 @@ Windows 화면 가장자리에 착 붙여두고 **Claude Code · OpenAI Codex ·
 
 ---
 
-## 주요 기능 (v0.2.2)
+## 주요 기능 (v0.3.0)
 
-* **높은 가독성 & 깔끔한 카드 UI:** AI 조교별 독립 다크 카드, 굵고 선명한 퍼센트·게이지, 설정에서 **글자 크기(`보통` / `크게`)** 1클릭 전환 지원.
+* **실시간 표정 반응형 도트 캐릭터 (AI 조교 6종):** Claude(클로드 크랩) · Codex(에메랄드 봇) · Antigravity(블루 호버 봇) · Gemini(픽셀 스타) · Grok(쌍안테나 바이저 봇) · Copilot(파일럿 봇)이 사용량 구간(여유 / 주의 💧 / 임박 `!` / 대기 `z`)에 따라 표정이 바뀝니다. (설정에서 켜기/끄기 가능)
+* **높은 가독성 & 깔끔한 카드 UI:** AI 조교별 독립 다크 카드(좌측 굵은 선 제거), 굵고 선명한 퍼센트·게이지, 설정에서 **글자 크기(`보통` / `크게`)** 1클릭 전환 지원.
 * **1클릭 CLI 자동 연결 & 구버전 자동 정리:** 설치 시 기존 `AI Usage Popup` 구버전을 자동으로 정리하며, 미연결 AI 카드나 설정에서 **`[자동 연결]`** 버튼을 누르면 PowerShell이 자동으로 열려 설치·로그인을 진행합니다.
 * **앱 내 자동 업데이트 (삭제/재설치 불필요):** `team-kangin-ai-assistants-setup.exe` 설치 버전을 한 번 깔아두면 새 버전 출시 시 팝업 상단에 업데이트 배너가 뜨고 버튼 한 번으로 자동 다운로드·설치·재실행됩니다.
 * **모니터 벽 자석 스냅 & 벽면 자동 숨김 도크:**
   * 팝업을 모니터 좌/우/상/하 가장자리 근처로 드래그하면 작업 표시줄을 피해서 벽에 착 달라붙고 위치를 기억합니다(멀티 모니터 지원).
   * 상단 벽면 도크 아이콘을 켜면 마우스를 뗐을 때 12px 얇은 손잡이로 접히고, 벽면에 마우스를 올리면 즉시 펼쳐집니다.
-* **항상 위 플로팅 팝업 + 미니 바 모드:** 상단 축소 버튼(또는 헤더 더블클릭, 단축키 `M`)으로 한 줄 HUD로 접어둘 수 있습니다.
-* **코딩 AI 조교 자동 감지 (4종):**
+* **코딩 AI 조교 자동 감지 (6종):**
   * **Claude Code:** 5시간 + 주간(전체/Opus/Sonnet) + 추가 사용량 한도, 최근 7일/30일 로컬 토큰 집계, 만료 시 1클릭 `[갱신]`
   * **OpenAI Codex:** 5시간 · 주간 한도 Live API 조회 + 로컬 `rollout-*.jsonl` 오프라인 폴백
-  * **Antigravity / Gemini:** Antigravity 로컬 언어 서버 실시간 감지 + 공식 `agy` CLI 시작 시 1회 자동 조회 & 수동 `[조회]` (`Gemini` / `Claude·GPT` / `Argon` 5시간·주간) + Gemini CLI 로컬 로그 폴백
+  * **Antigravity:** 로컬 언어 서버 실시간 감지 + 공식 `agy` CLI 시작 시 1회 자동 조회 & 수동 `[조회]` (`Gemini` / `Claude·GPT` / `Argon` 5시간·주간)
+  * **Gemini:** Gemini CLI OAuth 실시간 `Pro · Flash · Flash Lite` 한도(Workspace/기업 계정) + 로컬 세션 로그 집계 *(개인 Google AI Pro 계정은 Antigravity 카드에 자동 표시)*
+  * **Grok (그록봇):** 공식 `Grok Build CLI`(`~/.grok/auth.json`) 실시간 SuperGrok 주간 크레딧 · 충전 잔액 · 제품별 비중 조회 + 로컬 세션 로그 폴백
   * **GitHub Copilot:** 월간 프리미엄 요청 · 채팅 잔여량 자동 조회 (`apps.json` / `gh hosts.yml`)
 * **편의 기능:** 사용률(%) ↔ 잔여량(% 남음) 전환, 미연결 AI 자동 숨김, 사용량 요약 1클릭 클립보드 복사, 시스템 트레이 마우스 오버 실시간 요약, 단축키(`Ctrl+Shift+U` 토글 / `R` 새로고침 / `M` 미니 바 / `Esc` 숨김), 임계치 Windows 알림.
 
@@ -83,7 +85,27 @@ Antigravity는 **방법 A(권장: 공식 `agy` CLI)** 또는 **방법 B(Antigrav
    `1. Google OAuth` 선택 → 브라우저에서 Google 계정 로그인 → 표시된 인증 코드를 터미널에 붙여넣기 → 테마/약관 동의 후 `/exit`로 종료.
 4. **연결 확인**: 팝업을 새로고침하거나 Antigravity 줄 우측 **`[조회]`** 버튼을 클릭하면 `Gemini / Claude·GPT / Argon` 5시간·주간 한도가 표시됩니다. *(Google 정책 준수를 위해 자동 반복 폴링은 하지 않고 앱 시작 시 1회 + 수동 `[조회]` 시에만 호출합니다.)*
 
-### 4. GitHub Copilot (월간 프리미엄 요청 · 채팅)
+### 4. Gemini CLI (Workspace · 기업 계정 Pro/Flash 한도)
+* **개인 Google AI Pro / Ultra 계정:** Google 정책상 위 **Antigravity (`agy`)** 카드에서 `Gemini 5시간 · 주간` 한도가 함께 표시됩니다.
+* **Google Workspace · Code Assist 기업 계정:**
+  ```powershell
+  npm install -g @google/gemini-cli
+  gemini
+  ```
+  브라우저 로그인 시 `%USERPROFILE%\.gemini\oauth_creds.json`을 읽어 `Pro · Flash · Flash Lite` 실시간 한도를 표시합니다.
+
+### 5. Grok / 그록봇 (`Grok Build CLI` — SuperGrok · X Premium+)
+1. **설치** (PowerShell):
+   ```powershell
+   irm https://x.ai/cli/install.ps1 | iex
+   ```
+2. **로그인**: 새 PowerShell 창을 열고 실행
+   ```powershell
+   grok login
+   ```
+   브라우저에서 X / SuperGrok 계정으로 로그인하면 `%USERPROFILE%\.grok\auth.json`이 생성되고 주간 크레딧·충전 잔액·제품별 비중이 자동 표시됩니다.
+
+### 6. GitHub Copilot (월간 프리미엄 요청 · 채팅)
 아래 둘 중 하나만 되어 있으면 자동 감지됩니다.
 * **방법 A (VS Code / JetBrains 사용 중):** 에디터에서 GitHub Copilot 확장 로그인 (`%LOCALAPPDATA%\github-copilot\apps.json` 자동 감지)
 * **방법 B (GitHub CLI):**

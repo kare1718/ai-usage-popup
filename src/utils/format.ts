@@ -79,8 +79,12 @@ export function getProviderAccent(id: string): string {
       return "#D97757";
     case "codex":
       return "#10B981";
-    case "gemini":
+    case "antigravity":
       return "#3182F6";
+    case "gemini":
+      return "#60A5FA";
+    case "grok":
+      return "#F97316";
     case "copilot":
       return "#06B6D4";
     default:
@@ -94,10 +98,14 @@ export function getProviderShortCode(id: string): string {
       return "C";
     case "codex":
       return "X";
-    case "gemini":
+    case "antigravity":
       return "A";
+    case "gemini":
+      return "Gm";
+    case "grok":
+      return "Gk";
     case "copilot":
-      return "G";
+      return "Cp";
     default:
       return id.slice(0, 1).toUpperCase();
   }

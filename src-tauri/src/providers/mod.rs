@@ -3,6 +3,7 @@ pub mod claude;
 pub mod codex;
 pub mod copilot;
 pub mod gemini;
+pub mod grok;
 pub mod service_api;
 
 use std::collections::HashMap;
@@ -204,9 +205,25 @@ pub async fn fetch_dashboard(
         }
     };
 
+    let antigravity_fut = async {
+        if settings.enabled_providers.antigravity {
+            Some(antigravity::fetch_antigravity_usage(cache, min_ttl, force).await)
+        } else {
+            None
+        }
+    };
+
     let gemini_fut = async {
         if settings.enabled_providers.gemini {
-            Some(antigravity::fetch_antigravity_or_gemini_usage(cache, min_ttl, force).await)
+            Some(gemini::fetch_gemini_usage(client, cache, min_ttl, force).await)
+        } else {
+            None
+        }
+    };
+
+    let grok_fut = async {
+        if settings.enabled_providers.grok {
+            Some(grok::fetch_grok_usage(client, cache, min_ttl, force).await)
         } else {
             None
         }
@@ -228,8 +245,16 @@ pub async fn fetch_dashboard(
         }
     };
 
-    let (claude_res, codex_res, gemini_res, copilot_res, service_api) =
-        tokio::join!(claude_fut, codex_fut, gemini_fut, copilot_fut, service_fut);
+    let (claude_res, codex_res, agy_res, gemini_res, grok_res, copilot_res, service_api) =
+        tokio::join!(
+            claude_fut,
+            codex_fut,
+            antigravity_fut,
+            gemini_fut,
+            grok_fut,
+            copilot_fut,
+            service_fut
+        );
 
     let mut providers = Vec::new();
     if let Some(p) = claude_res {
@@ -238,7 +263,13 @@ pub async fn fetch_dashboard(
     if let Some(p) = codex_res {
         providers.push(p);
     }
+    if let Some(p) = agy_res {
+        providers.push(p);
+    }
     if let Some(p) = gemini_res {
+        providers.push(p);
+    }
+    if let Some(p) = grok_res {
         providers.push(p);
     }
     if let Some(p) = copilot_res {
