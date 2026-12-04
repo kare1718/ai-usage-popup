@@ -131,7 +131,11 @@ export function ProviderRow({
   }
 
   return (
-    <section className="provider-row" aria-label={provider.name}>
+    <section
+      className={`provider-row ${expanded ? "is-expanded" : ""}`}
+      style={{ "--provider-accent": accent } as React.CSSProperties}
+      aria-label={provider.name}
+    >
       <div className="provider-header-wrap">
         <button
           type="button"
@@ -155,11 +159,11 @@ export function ProviderRow({
                 provider.status === "not_configured" ? "is-muted" : ""
               }`}
             >
-              {isWarningStatus && <AlertTriangle size={10} />}
+              {isWarningStatus && <AlertTriangle size={11} />}
               {statusBadgeLabel(provider.status, provider.source)}
             </span>
             <span className="expand-chevron" aria-hidden="true">
-              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
             </span>
           </div>
         </button>
@@ -175,7 +179,7 @@ export function ProviderRow({
             }}
             title={actionTitle}
           >
-            <RefreshCw size={10} className={refreshingToken ? "spin" : ""} />
+            <RefreshCw size={11} className={refreshingToken ? "spin" : ""} />
             {refreshingToken ? actionBusyLabel : actionLabel}
           </button>
         )}

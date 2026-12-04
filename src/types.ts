@@ -92,6 +92,7 @@ export interface AppSettings {
   edgeAutoHide: boolean;
   dockedEdge: "none" | "left" | "right";
   displayMode: "used" | "remaining";
+  fontSize: "normal" | "large";
   hideUnconfigured: boolean;
   windowX?: number | null;
   windowY?: number | null;
@@ -99,7 +100,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.2.1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -117,6 +118,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   edgeAutoHide: false,
   dockedEdge: "right",
   displayMode: "used",
+  fontSize: "normal",
   hideUnconfigured: false,
   windowX: null,
   windowY: null,

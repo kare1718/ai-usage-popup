@@ -85,8 +85,8 @@ fn restore_or_default_position(app: &AppHandle) {
         .map(|s| (s.window_x, s.window_y));
 
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-        width: 368,
-        height: 470,
+        width: 404,
+        height: 540,
     });
 
     // If we have a saved position, verify it's still inside one of the connected monitors
@@ -201,8 +201,8 @@ fn apply_dock_to_edge(app: &AppHandle, edge: &str) -> Result<AppSettings, String
     let (left, top, right, bottom, scale) = monitor_work_bounds(&window)
         .ok_or_else(|| "모니터 정보를 가져올 수 없습니다.".to_string())?;
     let size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-        width: (368.0 * scale) as u32,
-        height: (470.0 * scale) as u32,
+        width: (404.0 * scale) as u32,
+        height: (540.0 * scale) as u32,
     });
     let w = size.width as i32;
     let h = size.height as i32;
@@ -472,8 +472,8 @@ fn set_window_size(
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    let w = width.clamp(240.0, 420.0);
-    let h = height.clamp(42.0, 680.0);
+    let w = width.clamp(280.0, 480.0);
+    let h = height.clamp(44.0, 820.0);
 
     let docked_edge = state
         .settings
@@ -554,8 +554,8 @@ fn set_edge_peek(
         let ty = cur_y.clamp(top, (bottom - phys_h).max(top));
         set_pos_silently(&window, &state, tx, ty);
     } else {
-        let fw = full_width.clamp(240.0, 420.0);
-        let fh = full_height.clamp(44.0, 680.0);
+        let fw = full_width.clamp(280.0, 480.0);
+        let fh = full_height.clamp(44.0, 820.0);
         let phys_w = (fw * scale).round() as i32;
         let phys_h = (fh * scale).round() as i32;
         let _ = window.set_size(LogicalSize::new(fw, fh));

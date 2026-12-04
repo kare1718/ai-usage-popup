@@ -48,9 +48,11 @@ import {
   getThresholdTone,
 } from "./utils/format";
 
-const FULL_WIDTH = 368;
-const COMPACT_WIDTH = 316;
-const COMPACT_HEIGHT = 44;
+const NORMAL_FULL_WIDTH = 404;
+const LARGE_FULL_WIDTH = 436;
+const NORMAL_COMPACT_WIDTH = 340;
+const LARGE_COMPACT_WIDTH = 372;
+const COMPACT_HEIGHT = 48;
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -72,11 +74,14 @@ export default function App() {
 
   // Wall edge auto-hide peek state
   const [isPeeking, setIsPeeking] = useState(false);
-  const lastFullHeightRef = useRef<number>(470);
+  const lastFullHeightRef = useRef<number>(540);
   const peekTimerRef = useRef<number | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const inTauri = isTauriRuntime();
+  const isLargeText = settings.fontSize === "large";
+  const fullWidth = isLargeText ? LARGE_FULL_WIDTH : NORMAL_FULL_WIDTH;
+  const compactWidth = isLargeText ? LARGE_COMPACT_WIDTH : NORMAL_COMPACT_WIDTH;
 
   const loadUsage = useCallback(async (force = false) => {
     setRefreshing(true);
@@ -212,7 +217,7 @@ export default function App() {
       }
       if (isPeeking) {
         setIsPeeking(false);
-        const w = settings.compactMode && !showSettings ? COMPACT_WIDTH : FULL_WIDTH;
+        const w = settings.compactMode && !showSettings ? compactWidth : fullWidth;
         const h =
           settings.compactMode && !showSettings
             ? COMPACT_HEIGHT
@@ -220,13 +225,13 @@ export default function App() {
         void setEdgePeek(false, w, h);
       }
     }
-  }, [settings.edgeAutoHide, settings.compactMode, showSettings, isPeeking]);
+  }, [settings.edgeAutoHide, settings.compactMode, showSettings, isPeeking, fullWidth, compactWidth]);
 
   // Dynamically fit the frameless Tauri window to the rendered card size
   useEffect(() => {
     if (!inTauri || isPeeking) return;
     if (settings.compactMode && !showSettings) {
-      void setWindowSize(COMPACT_WIDTH, COMPACT_HEIGHT);
+      void setWindowSize(compactWidth, COMPACT_HEIGHT);
       return;
     }
     const node = shellRef.current;
@@ -234,9 +239,9 @@ export default function App() {
 
     const syncSize = () => {
       const rect = node.getBoundingClientRect();
-      const targetHeight = Math.min(660, Math.max(120, Math.ceil(rect.height) + 2));
+      const targetHeight = Math.min(780, Math.max(140, Math.ceil(rect.height) + 2));
       lastFullHeightRef.current = targetHeight;
-      void setWindowSize(FULL_WIDTH, targetHeight);
+      void setWindowSize(fullWidth, targetHeight);
     };
 
     syncSize();
@@ -247,6 +252,9 @@ export default function App() {
     inTauri,
     isPeeking,
     settings.compactMode,
+    settings.fontSize,
+    fullWidth,
+    compactWidth,
     showSettings,
     dashboard,
     expandedId,
@@ -288,7 +296,7 @@ export default function App() {
     if (peekTimerRef.current) window.clearTimeout(peekTimerRef.current);
     peekTimerRef.current = window.setTimeout(() => {
       setIsPeeking(true);
-      const w = settings.compactMode ? COMPACT_WIDTH : FULL_WIDTH;
+      const w = settings.compactMode ? compactWidth : fullWidth;
       const h = settings.compactMode ? COMPACT_HEIGHT : lastFullHeightRef.current;
       void setEdgePeek(true, w, h);
     }, 450);
@@ -301,7 +309,7 @@ export default function App() {
     }
     if (isPeeking) {
       setIsPeeking(false);
-      const w = settings.compactMode ? COMPACT_WIDTH : FULL_WIDTH;
+      const w = settings.compactMode ? compactWidth : fullWidth;
       const h = settings.compactMode ? COMPACT_HEIGHT : lastFullHeightRef.current;
       void setEdgePeek(false, w, h);
     }
@@ -431,7 +439,7 @@ export default function App() {
       >
         <div
           ref={shellRef}
-          className={`hud-shell is-compact ${
+          className={`hud-shell is-compact ${isLargeText ? "is-large-text" : ""} ${
             settings.dockedEdge === "right"
               ? "is-docked-right"
               : settings.dockedEdge === "left"
@@ -508,7 +516,7 @@ export default function App() {
               onClick={() => void loadUsage(true)}
               title="새로고침"
             >
-              <RefreshCw size={11} className={refreshing ? "spin" : ""} />
+              <RefreshCw size={13} className={refreshing ? "spin" : ""} />
             </button>
             <button
               type="button"
@@ -516,7 +524,7 @@ export default function App() {
               onClick={handleToggleCompact}
               title="펼치기"
             >
-              <Maximize2 size={11} />
+              <Maximize2 size={13} />
             </button>
           </div>
         </div>
@@ -532,7 +540,7 @@ export default function App() {
     >
       <main
         ref={shellRef}
-        className={`hud-shell ${
+        className={`hud-shell ${isLargeText ? "is-large-text" : ""} ${
           settings.dockedEdge === "right"
             ? "is-docked-right"
             : settings.dockedEdge === "left"
@@ -571,7 +579,7 @@ export default function App() {
                   onClick={() => void handleCopySummary()}
                   title={copied ? "요약 복사됨!" : "사용량 요약 복사"}
                 >
-                  {copied ? <Check size={12} /> : <Copy size={11} />}
+                  {copied ? <Check size={14} /> : <Copy size={13} />}
                 </button>
                 <button
                   type="button"
@@ -584,9 +592,9 @@ export default function App() {
                   }
                 >
                   {settings.dockedEdge === "left" ? (
-                    <PanelLeftClose size={12} />
+                    <PanelLeftClose size={14} />
                   ) : (
-                    <PanelRightClose size={12} />
+                    <PanelRightClose size={14} />
                   )}
                 </button>
                 <button
@@ -595,7 +603,7 @@ export default function App() {
                   onClick={handleToggleCompact}
                   title="미니 바 모드 (M / 더블클릭)"
                 >
-                  <Minimize2 size={12} />
+                  <Minimize2 size={14} />
                 </button>
                 <button
                   type="button"
@@ -603,7 +611,7 @@ export default function App() {
                   onClick={handleTogglePin}
                   title={settings.alwaysOnTop ? "항상 위 고정됨" : "항상 위 해제됨"}
                 >
-                  {settings.alwaysOnTop ? <Pin size={12} /> : <PinOff size={12} />}
+                  {settings.alwaysOnTop ? <Pin size={14} /> : <PinOff size={14} />}
                 </button>
                 <button
                   type="button"
@@ -612,7 +620,7 @@ export default function App() {
                   disabled={refreshing}
                   title="지금 새로고침 (R)"
                 >
-                  <RefreshCw size={12} className={refreshing ? "spin" : ""} />
+                  <RefreshCw size={14} className={refreshing ? "spin" : ""} />
                 </button>
                 <button
                   type="button"
@@ -620,7 +628,7 @@ export default function App() {
                   onClick={() => setShowSettings(true)}
                   title="설정"
                 >
-                  <Settings size={12} />
+                  <Settings size={14} />
                 </button>
                 <button
                   type="button"
@@ -628,7 +636,7 @@ export default function App() {
                   onClick={() => void hideToTray()}
                   title="트레이로 숨기기 (Ctrl+Shift+U)"
                 >
-                  <Minus size={12} />
+                  <Minus size={14} />
                 </button>
               </div>
             </header>
@@ -636,7 +644,7 @@ export default function App() {
             {availableUpdate && (
               <div className="update-banner">
                 <div className="update-banner-text">
-                  <Download size={12} />
+                  <Download size={14} />
                   <span>
                     {isUpdating
                       ? updatingPct !== null

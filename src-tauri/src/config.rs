@@ -74,6 +74,9 @@ fn sanitize_settings(s: &mut AppSettings) {
     if !matches!(s.display_mode.as_str(), "used" | "remaining") {
         s.display_mode = "used".to_string();
     }
+    if !matches!(s.font_size.as_str(), "normal" | "large") {
+        s.font_size = "normal".to_string();
+    }
 }
 
 pub fn populate_secret_flags(settings: &mut AppSettings) {

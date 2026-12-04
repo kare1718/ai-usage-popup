@@ -268,6 +268,23 @@ export function SettingsPanel({
               </select>
             </div>
 
+            <div className="setting-label-row">
+              <span>글자 크기</span>
+              <select
+                className="compact-select"
+                value={draft.fontSize}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    fontSize: e.target.value as "normal" | "large",
+                  })
+                }
+              >
+                <option value="normal">보통 (기본)</option>
+                <option value="large">크게 (고해상도 추천)</option>
+              </select>
+            </div>
+
             <label className="setting-row">
               <span>미연결 AI 자동 숨김</span>
               <input

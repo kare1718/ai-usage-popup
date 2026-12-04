@@ -82,7 +82,7 @@ export function getProviderAccent(id: string): string {
     case "gemini":
       return "#3182F6";
     case "copilot":
-      return "#64748B";
+      return "#06B6D4";
     default:
       return "#94A3B8";
   }

@@ -29,7 +29,7 @@ export function ServiceApiSection({
         aria-expanded={!collapsed}
       >
         <div className="service-title-group">
-          <Server size={12} className="service-icon" />
+          <Server size={14} className="service-icon" />
           <span className="service-title">운영 API 비용</span>
           {usage.configured && <span className="period-chip">{usage.periodLabel}</span>}
         </div>
@@ -38,7 +38,7 @@ export function ServiceApiSection({
             <span className="service-total-krw">{formatKrw(usage.totalCostKrw)}</span>
           )}
           <span className="expand-chevron" aria-hidden="true">
-            {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            {collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
           </span>
         </div>
       </button>

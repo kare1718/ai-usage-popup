@@ -12,6 +12,10 @@ fn default_display_mode() -> String {
     "used".to_string()
 }
 
+fn default_font_size() -> String {
+    "normal".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
@@ -160,6 +164,9 @@ pub struct AppSettings {
     /// used | remaining
     #[serde(default = "default_display_mode")]
     pub display_mode: String,
+    /// normal | large
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
     #[serde(default)]
     pub hide_unconfigured: bool,
     #[serde(default)]
@@ -190,6 +197,7 @@ impl Default for AppSettings {
             edge_auto_hide: false,
             docked_edge: "right".to_string(),
             display_mode: "used".to_string(),
+            font_size: "normal".to_string(),
             hide_unconfigured: false,
             window_x: None,
             window_y: None,
