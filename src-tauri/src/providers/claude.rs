@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -28,11 +28,22 @@ pub struct LocalLogStats {
     pub has_any_logs: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ClaudeCredentials {
     access_token: String,
     expires_at: Option<i64>,
     plan: Option<String>,
+    source_label: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct DedupRecord {
+    ts: DateTime<Utc>,
+    model: String,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
 }
 
 fn claude_config_dir() -> Option<PathBuf> {
@@ -45,10 +56,9 @@ fn claude_config_dir() -> Option<PathBuf> {
     Some(home_dir()?.join(".claude"))
 }
 
-fn read_credentials(claude_dir: &Path) -> Option<ClaudeCredentials> {
-    let cred_path = claude_dir.join(".credentials.json");
-    let raw = fs::read_to_string(cred_path).ok()?;
-    let json: Value = serde_json::from_str(&raw).ok()?;
+fn parse_credentials_json(raw: &str, source_label: &'static str) -> Option<ClaudeCredentials> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    let json: Value = serde_json::from_str(trimmed).ok()?;
 
     let oauth = json.get("claudeAiOauth").unwrap_or(&json);
     let access_token = oauth
@@ -77,7 +87,103 @@ fn read_credentials(claude_dir: &Path) -> Option<ClaudeCredentials> {
         access_token,
         expires_at,
         plan,
+        source_label,
     })
+}
+
+fn decode_credential_blob(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        let trimmed = s.trim().trim_end_matches('\0');
+        if trimmed.starts_with('{') && !trimmed.contains('\0') {
+            return Some(trimmed.to_string());
+        }
+    }
+    if bytes.len() >= 2 && bytes.len() % 2 == 0 {
+        let u16s: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        if let Ok(s) = String::from_utf16(&u16s) {
+            let trimmed = s.trim().trim_end_matches('\0');
+            if trimmed.starts_with('{') {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Read Claude Code credentials from OS secure store (Windows Credential Manager / macOS Keychain).
+/// Strictly read-only — never writes or refreshes tokens.
+fn read_os_store_credentials() -> Option<ClaudeCredentials> {
+    let target_candidates = ["Claude Code-credentials", "claude-code-credentials"];
+    let user_env = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
+
+    for target in target_candidates {
+        // 1) Exact Windows Credential Manager target name via new_with_target
+        if let Ok(entry) = keyring::Entry::new_with_target(target, target, &user_env) {
+            if let Ok(secret) = entry.get_secret() {
+                if let Some(decoded) = decode_credential_blob(&secret) {
+                    if let Some(creds) = parse_credentials_json(&decoded, "자격 증명 관리자") {
+                        return Some(creds);
+                    }
+                }
+            }
+            if let Ok(pwd) = entry.get_password() {
+                if let Some(creds) = parse_credentials_json(&pwd, "자격 증명 관리자") {
+                    return Some(creds);
+                }
+            }
+        }
+        // 2) Standard service + username lookup (macOS Keychain / Linux Secret Service)
+        if !user_env.is_empty() {
+            if let Ok(entry) = keyring::Entry::new(target, &user_env) {
+                if let Ok(pwd) = entry.get_password() {
+                    if let Some(creds) = parse_credentials_json(&pwd, "OS 키체인") {
+                        return Some(creds);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_epoch_secs(raw_ts: i64) -> i64 {
+    if raw_ts > 10_000_000_000 {
+        raw_ts / 1000
+    } else {
+        raw_ts
+    }
+}
+
+/// Read both `.claude/.credentials.json` and OS Credential Manager, picking whichever is fresher.
+fn read_freshest_credentials(claude_dir: &Path) -> Option<ClaudeCredentials> {
+    let file_creds = fs::read_to_string(claude_dir.join(".credentials.json"))
+        .ok()
+        .and_then(|raw| parse_credentials_json(&raw, ".credentials.json"));
+
+    let os_creds = read_os_store_credentials();
+
+    match (file_creds, os_creds) {
+        (Some(f), Some(o)) => {
+            let f_exp = f.expires_at.map(normalize_epoch_secs).unwrap_or(0);
+            let o_exp = o.expires_at.map(normalize_epoch_secs).unwrap_or(0);
+            if o_exp >= f_exp {
+                Some(o)
+            } else {
+                Some(f)
+            }
+        }
+        (Some(f), None) => Some(f),
+        (None, Some(o)) => Some(o),
+        (None, None) => None,
+    }
 }
 
 fn format_plan_label(raw: &str) -> String {
@@ -101,9 +207,12 @@ fn format_plan_label(raw: &str) -> String {
 
 pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
     let mut stats = LocalLogStats::default();
-    let projects_dir = claude_dir.join("projects");
-    if !projects_dir.exists() {
-        return stats;
+    let mut candidate_dirs = vec![claude_dir.join("projects")];
+    if let Some(home) = home_dir() {
+        let xdg_projects = home.join(".config").join("claude").join("projects");
+        if xdg_projects.exists() && !candidate_dirs.contains(&xdg_projects) {
+            candidate_dirs.push(xdg_projects);
+        }
     }
 
     let today_utc = start_of_today_utc();
@@ -112,105 +221,153 @@ pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
         .checked_sub(Duration::from_secs(31 * 86_400))
         .unwrap_or(SystemTime::UNIX_EPOCH);
 
-    let mut seen_ids: HashSet<String> = HashSet::new();
+    // Deduplicate globally across all transcripts & subagent files by message.id/requestId.
+    // Keep the chunk with the highest output_tokens for each message (Anthropic issue #87303).
+    let mut records: HashMap<String, DedupRecord> = HashMap::new();
 
-    for entry in WalkDir::new(projects_dir)
-        .max_depth(4)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if !entry.file_type().is_file() {
+    for projects_dir in candidate_dirs {
+        if !projects_dir.exists() {
             continue;
         }
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata() {
-            if let Ok(modified) = meta.modified() {
-                if modified < mtime_cutoff {
-                    continue;
-                }
-            }
-        }
-
-        let Ok(file) = File::open(path) else {
-            continue;
-        };
-        let reader = BufReader::new(file);
-
-        for line in reader.lines().map_while(Result::ok) {
-            if !line.contains("\"usage\"") {
+        for entry in WalkDir::new(projects_dir)
+            .max_depth(5)
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if !entry.file_type().is_file() {
                 continue;
             }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-
-            let ts = v
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc));
-
-            let Some(ts) = ts else { continue };
-            if ts < month_cutoff {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-
-            let msg = v.get("message").unwrap_or(&v);
-            let Some(usage) = msg.get("usage") else {
-                continue;
-            };
-
-            // Deduplicate streaming chunks by message.id or requestId.
-            let dedup_id = msg
-                .get("id")
-                .and_then(Value::as_str)
-                .or_else(|| v.get("requestId").and_then(Value::as_str))
-                .map(ToString::to_string);
-            if let Some(id) = dedup_id {
-                if !seen_ids.insert(id) {
-                    continue;
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if modified < mtime_cutoff {
+                        continue;
+                    }
                 }
             }
 
-            let input = usage
-                .get("input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let output = usage
-                .get("output_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let cache_read = usage
-                .get("cache_read_input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let cache_write = usage
-                .get("cache_creation_input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-
-            let total = input + output + cache_read + cache_write;
-            if total == 0 {
+            let Ok(file) = File::open(path) else {
                 continue;
-            }
+            };
+            let reader = BufReader::new(file);
 
-            let model = msg
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("claude-sonnet-5");
-            let cost = estimate_token_cost_usd(model, input, cache_read, cache_write, output);
+            for line in reader.lines().map_while(Result::ok) {
+                if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
 
-            stats.has_any_logs = true;
-            stats.month_tokens += total;
-            stats.month_cost_usd += cost;
-            if ts >= today_utc {
-                stats.today_tokens += total;
-                stats.today_cost_usd += cost;
-                stats.today_requests += 1;
+                // Only count real assistant API response entries (skip summary/progress/result duplicates).
+                if v.get("type").and_then(Value::as_str) != Some("assistant") {
+                    continue;
+                }
+
+                let ts = v
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+                let Some(ts) = ts else { continue };
+                if ts < month_cutoff {
+                    continue;
+                }
+
+                let Some(msg) = v.get("message").filter(|m| m.is_object()) else {
+                    continue;
+                };
+                let Some(usage) = msg.get("usage").filter(|u| u.is_object()) else {
+                    continue;
+                };
+
+                let dedup_key = match (
+                    msg.get("id").and_then(Value::as_str),
+                    v.get("requestId").and_then(Value::as_str),
+                ) {
+                    (Some(mid), Some(rid)) => format!("{mid}:{rid}"),
+                    (Some(mid), None) => mid.to_string(),
+                    (None, Some(rid)) => rid.to_string(),
+                    (None, None) => match v.get("uuid").and_then(Value::as_str) {
+                        Some(u) => u.to_string(),
+                        None => continue,
+                    },
+                };
+
+                let input = usage
+                    .get("input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output = usage
+                    .get("output_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cache_read = usage
+                    .get("cache_read_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cache_write = usage
+                    .get("cache_creation_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+
+                if input + output + cache_read + cache_write == 0 {
+                    continue;
+                }
+
+                let model = msg
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("claude-sonnet-5")
+                    .to_string();
+
+                records
+                    .entry(dedup_key)
+                    .and_modify(|existing| {
+                        if output > existing.output {
+                            existing.output = output;
+                        }
+                        if input > existing.input {
+                            existing.input = input;
+                        }
+                        if cache_read > existing.cache_read {
+                            existing.cache_read = cache_read;
+                        }
+                        if cache_write > existing.cache_write {
+                            existing.cache_write = cache_write;
+                        }
+                    })
+                    .or_insert(DedupRecord {
+                        ts,
+                        model,
+                        input,
+                        output,
+                        cache_read,
+                        cache_write,
+                    });
             }
+        }
+    }
+
+    for rec in records.values() {
+        let total = rec.input + rec.output + rec.cache_read + rec.cache_write;
+        let cost = estimate_token_cost_usd(
+            &rec.model,
+            rec.input,
+            rec.cache_read,
+            rec.cache_write,
+            rec.output,
+        );
+        stats.has_any_logs = true;
+        stats.month_tokens += total;
+        stats.month_cost_usd += cost;
+        if rec.ts >= today_utc {
+            stats.today_tokens += total;
+            stats.today_cost_usd += cost;
+            stats.today_requests += 1;
         }
     }
 
@@ -267,6 +424,65 @@ pub fn parse_oauth_usage_response(json: &Value) -> Vec<QuotaWindow> {
     windows
 }
 
+/// Safely delegate OAuth token refresh to the user's installed `claude` CLI on explicit click.
+/// Because `claude` itself performs the refresh, single-use refresh tokens stay in sync.
+pub async fn delegate_claude_cli_refresh(cache: &ProviderCache) -> Result<(), String> {
+    let status = tokio::task::spawn_blocking(|| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "claude",
+                    "-p",
+                    ".",
+                    "--model",
+                    "haiku",
+                    "--max-turns",
+                    "1",
+                    "--no-session-persistence",
+                ])
+                .current_dir(std::env::temp_dir())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        }
+        #[cfg(not(windows))]
+        {
+            std::process::Command::new("claude")
+                .args([
+                    "-p",
+                    ".",
+                    "--model",
+                    "haiku",
+                    "--max-turns",
+                    "1",
+                    "--no-session-persistence",
+                ])
+                .current_dir(std::env::temp_dir())
+                .output()
+        }
+    })
+    .await
+    .map_err(|e| format!("CLI 실행 태스크 오류: {e}"))?
+    .map_err(|e| format!("claude CLI를 찾을 수 없습니다: {e}"))?;
+
+    cache.invalidate(CACHE_KEY);
+
+    if status.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        let brief: String = stderr.trim().chars().take(120).collect();
+        Err(if brief.is_empty() {
+            "claude CLI 갱신 실패 — 터미널에서 claude /login 상태를 확인하세요.".to_string()
+        } else {
+            format!("claude CLI 갱신 실패: {brief}")
+        })
+    }
+}
+
 pub async fn fetch_claude_usage(
     client: &reqwest::Client,
     cache: &ProviderCache,
@@ -287,7 +503,12 @@ pub async fn fetch_claude_usage(
         .await
         .unwrap_or_default();
 
-    let creds = read_credentials(&claude_dir);
+    let dir_for_creds = claude_dir.clone();
+    let creds = tokio::task::spawn_blocking(move || read_freshest_credentials(&dir_for_creds))
+        .await
+        .ok()
+        .flatten();
+
     let Some(creds) = creds else {
         let usage = if local.has_any_logs {
             ProviderUsage {
@@ -303,18 +524,20 @@ pub async fn fetch_claude_usage(
                 month_tokens: local.month_tokens,
                 month_cost_usd: Some(local.month_cost_usd),
                 detail: Some(
-                    "~/.claude/.credentials.json 없음 — 로컬 세션 토큰만 집계 중".to_string(),
+                    "로그인 토큰 없음 — 로컬 세션 토큰만 집계 중(캐시 읽기 포함)".to_string(),
                 ),
                 fetched_at: now_iso(),
             }
         } else {
-            not_configured_usage("Claude Code 로그인 정보(.claude/.credentials.json)를 찾지 못했습니다.")
+            not_configured_usage(
+                "Claude Code 로그인 정보(.claude/.credentials.json)를 찾지 못했습니다.",
+            )
         };
         cache.put(CACHE_KEY, usage.clone(), None);
         return usage;
     };
 
-    // Never refresh OAuth tokens: refresh tokens are single-use and would log out Claude Code CLI.
+    // Never refresh OAuth tokens automatically (refresh tokens are single-use).
     if let Some(exp) = creds.expires_at {
         if is_epoch_expired(exp) {
             let usage = ProviderUsage {
@@ -329,10 +552,10 @@ pub async fn fetch_claude_usage(
                 today_requests: local.today_requests,
                 month_tokens: local.month_tokens,
                 month_cost_usd: Some(local.month_cost_usd),
-                detail: Some(
-                    "OAuth 토큰 만료 — 터미널에서 claude를 한 번 실행하면 자동 갱신됩니다."
-                        .to_string(),
-                ),
+                detail: Some(format!(
+                    "OAuth 토큰 만료({}) — 위 [갱신] 버튼을 누르거나 claude를 실행하세요.",
+                    creds.source_label
+                )),
                 fetched_at: now_iso(),
             };
             cache.put(CACHE_KEY, usage.clone(), None);
@@ -365,7 +588,10 @@ pub async fn fetch_claude_usage(
                     today_requests: local.today_requests,
                     month_tokens: local.month_tokens,
                     month_cost_usd: Some(local.month_cost_usd),
-                    detail: None,
+                    detail: Some(format!(
+                        "인증 소스: {} · 토큰 집계는 프롬프트 캐시 읽기 포함",
+                        creds.source_label
+                    )),
                     fetched_at: now_iso(),
                 };
                 cache.put(CACHE_KEY, usage.clone(), None);
@@ -397,7 +623,7 @@ pub async fn fetch_claude_usage(
                 creds.plan,
                 local,
                 "expired",
-                "인증 만료(401) — 터미널에서 claude 실행 후 자동 복구됩니다.".to_string(),
+                "인증 만료(401) — [갱신] 버튼을 누르거나 claude를 실행하세요.".to_string(),
             );
             cache.put(CACHE_KEY, usage.clone(), None);
             usage
@@ -485,5 +711,22 @@ mod tests {
         assert!((windows[0].used_percent - 42.5).abs() < 0.01);
         assert_eq!(windows[1].label, "주간");
         assert_eq!(windows[2].label, "Opus 주간");
+    }
+
+    #[test]
+    fn decodes_utf8_and_utf16le_credential_blobs() {
+        let json_str = r#"{"claudeAiOauth":{"accessToken":"tok_123","expiresAt":9999999999}}"#;
+        assert_eq!(
+            decode_credential_blob(json_str.as_bytes()).as_deref(),
+            Some(json_str)
+        );
+        let utf16_bytes: Vec<u8> = json_str
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert_eq!(
+            decode_credential_blob(&utf16_bytes).as_deref(),
+            Some(json_str)
+        );
     }
 }

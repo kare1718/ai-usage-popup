@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, AlertTriangle } from "lucide-react";
+import { ChevronDown, ChevronRight, AlertTriangle, RefreshCw } from "lucide-react";
 import type { ProviderUsage } from "../types";
 import {
   formatResetCountdown,
@@ -14,6 +14,8 @@ interface ProviderRowProps {
   criticalThreshold: number;
   expanded: boolean;
   onToggleExpand: () => void;
+  onRefreshToken?: (providerId: string) => void;
+  refreshingToken?: boolean;
   nowMs: number;
 }
 
@@ -28,7 +30,7 @@ function statusBadgeLabel(status: ProviderUsage["status"], source: string): stri
     case "rate_limited":
       return "일시 제한";
     case "not_configured":
-      return "미연결";
+      return source || "대기 중";
     default:
       return "오류";
   }
@@ -40,6 +42,8 @@ export function ProviderRow({
   criticalThreshold,
   expanded,
   onToggleExpand,
+  onRefreshToken,
+  refreshingToken = false,
   nowMs,
 }: ProviderRowProps) {
   const accent = getProviderAccent(provider.id);
@@ -48,43 +52,79 @@ export function ProviderRow({
     provider.status === "rate_limited" ||
     provider.status === "error";
 
+  const canRefreshToken =
+    Boolean(onRefreshToken) &&
+    ((provider.id === "claude" && provider.status === "expired") ||
+      (provider.id === "gemini" &&
+        (provider.source === "수동 조회" || provider.source === "agy CLI")));
+
+  const actionLabel = provider.id === "claude" ? "갱신" : "조회";
+  const actionBusyLabel = provider.id === "claude" ? "갱신 중" : "조회 중";
+  const actionTitle =
+    provider.id === "claude"
+      ? "Claude CLI로 OAuth 토큰을 안전하게 갱신합니다"
+      : "공식 agy CLI로 Antigravity 한도를 수동 조회합니다";
+
   const highestPct =
     provider.windows.length > 0
       ? Math.max(...provider.windows.map((w) => w.usedPercent))
       : null;
 
+  const showTodayTokenLine =
+    provider.todayTokens > 0 ||
+    provider.todayRequests > 0 ||
+    provider.id !== "gemini";
+
   return (
     <section className="provider-row" aria-label={provider.name}>
-      <button
-        type="button"
-        className="provider-header"
-        onClick={onToggleExpand}
-        aria-expanded={expanded}
-      >
-        <div className="provider-title-group">
-          <span
-            className="provider-dot"
-            style={{ backgroundColor: accent }}
-            aria-hidden="true"
-          />
-          <span className="provider-name">{provider.name}</span>
-          {provider.plan && <span className="plan-tag">{provider.plan}</span>}
-        </div>
+      <div className="provider-header-wrap">
+        <button
+          type="button"
+          className="provider-header"
+          onClick={onToggleExpand}
+          aria-expanded={expanded}
+        >
+          <div className="provider-title-group">
+            <span
+              className="provider-dot"
+              style={{ backgroundColor: accent }}
+              aria-hidden="true"
+            />
+            <span className="provider-name">{provider.name}</span>
+            {provider.plan && <span className="plan-tag">{provider.plan}</span>}
+          </div>
 
-        <div className="provider-meta-right">
-          <span
-            className={`source-chip ${isWarningStatus ? "is-warn" : ""} ${
-              provider.status === "not_configured" ? "is-muted" : ""
-            }`}
+          <div className="provider-meta-right">
+            <span
+              className={`source-chip ${isWarningStatus ? "is-warn" : ""} ${
+                provider.status === "not_configured" ? "is-muted" : ""
+              }`}
+            >
+              {isWarningStatus && <AlertTriangle size={10} />}
+              {statusBadgeLabel(provider.status, provider.source)}
+            </span>
+            <span className="expand-chevron" aria-hidden="true">
+              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </span>
+          </div>
+        </button>
+
+        {canRefreshToken && (
+          <button
+            type="button"
+            className="token-refresh-btn"
+            disabled={refreshingToken}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRefreshToken?.(provider.id);
+            }}
+            title={actionTitle}
           >
-            {isWarningStatus && <AlertTriangle size={10} />}
-            {statusBadgeLabel(provider.status, provider.source)}
-          </span>
-          <span className="expand-chevron" aria-hidden="true">
-            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </span>
-        </div>
-      </button>
+            <RefreshCw size={10} className={refreshingToken ? "spin" : ""} />
+            {refreshingToken ? actionBusyLabel : actionLabel}
+          </button>
+        )}
+      </div>
 
       {provider.windows.length > 0 ? (
         <div className="quota-list">
@@ -138,7 +178,7 @@ export function ProviderRow({
         </div>
       )}
 
-      {provider.windows.length > 0 && (
+      {provider.windows.length > 0 && showTodayTokenLine && (
         <div className="provider-subline">
           <span>
             오늘 {formatTokens(provider.todayTokens)} tok
@@ -152,18 +192,20 @@ export function ProviderRow({
 
       {expanded && (
         <div className="provider-detail-drawer">
-          <div className="detail-grid">
-            <div className="detail-cell">
-              <span className="detail-key">최근 30일 토큰</span>
-              <span className="detail-val">{formatTokens(provider.monthTokens)}</span>
+          {(provider.monthTokens > 0 || provider.monthCostUsd != null) && (
+            <div className="detail-grid">
+              <div className="detail-cell">
+                <span className="detail-key">최근 30일 토큰 (캐시 포함)</span>
+                <span className="detail-val">{formatTokens(provider.monthTokens)}</span>
+              </div>
+              <div className="detail-cell">
+                <span className="detail-key">30일 추정(API 환산)</span>
+                <span className="detail-val">
+                  {provider.monthCostUsd != null ? formatUsd(provider.monthCostUsd) : "-"}
+                </span>
+              </div>
             </div>
-            <div className="detail-cell">
-              <span className="detail-key">30일 추정(API 환산)</span>
-              <span className="detail-val">
-                {provider.monthCostUsd != null ? formatUsd(provider.monthCostUsd) : "-"}
-              </span>
-            </div>
-          </div>
+          )}
           {highestPct !== null && highestPct >= warnThreshold && (
             <p className="detail-hint is-warn">
               {highestPct >= criticalThreshold

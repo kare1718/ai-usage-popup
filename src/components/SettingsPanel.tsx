@@ -296,8 +296,8 @@ export function SettingsPanel({
 
             <label className="setting-row">
               <div>
-                <div>Gemini CLI</div>
-                <div className="setting-sub">.gemini/tmp 로컬 세션 토큰 집계</div>
+                <div>Antigravity / Gemini</div>
+                <div className="setting-sub">Antigravity 로컬 서버 한도 &amp; Gemini CLI 로그</div>
               </div>
               <input
                 type="checkbox"

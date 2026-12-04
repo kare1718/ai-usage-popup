@@ -1,7 +1,7 @@
 {
   "name": "ai-usage-popup",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Always-on-top desktop popup widget for Claude Code, Codex, Gemini CLI, and Service API usage",
   "type": "module",
   "scripts": {

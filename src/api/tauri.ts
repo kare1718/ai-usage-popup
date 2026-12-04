@@ -23,6 +23,13 @@ export async function fetchAllUsage(force = false): Promise<UsageDashboard> {
   return invoke<UsageDashboard>("fetch_all_usage", { force });
 }
 
+export async function refreshProviderToken(providerId: string): Promise<UsageDashboard> {
+  if (!isTauriRuntime()) {
+    return createPreviewDashboard();
+  }
+  return invoke<UsageDashboard>("refresh_provider_token", { providerId });
+}
+
 export async function getSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     return previewSettings;

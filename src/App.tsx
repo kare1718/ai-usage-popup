@@ -13,6 +13,7 @@ import {
   getSettings,
   hideToTray,
   isTauriRuntime,
+  refreshProviderToken,
   saveSettings,
   setAlwaysOnTop,
   setWindowSize,
@@ -49,9 +50,24 @@ export default function App() {
   const [serviceCollapsed, setServiceCollapsed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [refreshingTokenId, setRefreshingTokenId] = useState<string | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const inTauri = isTauriRuntime();
+
+  const handleRefreshToken = useCallback(async (providerId: string) => {
+    setRefreshingTokenId(providerId);
+    setErrorMsg(null);
+    try {
+      const data = await refreshProviderToken(providerId);
+      setDashboard(data);
+      setNowMs(Date.now());
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setRefreshingTokenId(null);
+    }
+  }, []);
 
   const loadUsage = useCallback(async (force = false) => {
     setRefreshing(true);
@@ -378,6 +394,8 @@ export default function App() {
                               prev === provider.id ? null : provider.id,
                             )
                           }
+                          onRefreshToken={(id) => void handleRefreshToken(id)}
+                          refreshingToken={refreshingTokenId === provider.id}
                           nowMs={nowMs}
                         />
                       ))

@@ -10,9 +10,9 @@ Windows 화면 구석에 항상 띄워두고 **Claude Code · OpenAI Codex · Ge
 * **미니 바 모드:** 상단 축소 버튼(또는 헤더 더블클릭)으로 `C 42% · X 24% · G 410K` 형태의 44px 한 줄 HUD로 접어둘 수 있습니다.
 * **전역 토글 단축키:** 어느 창에서든 `Ctrl + Shift + U`로 즉시 숨김/표시 전환.
 * **코딩 AI 자동 감지 (추가 로그인 불필요):**
-  * **Claude Code:** `%USERPROFILE%\.claude\.credentials.json` OAuth 토큰으로 5시간/주간 한도 및 리셋 카운트다운 조회 + `.claude\projects\**\*.jsonl` 로컬 토큰 집계
+  * **Claude Code:** Windows 자격 증명 관리자(`Claude Code-credentials`) 및 `%USERPROFILE%\.claude\.credentials.json` 중 최신 OAuth 토큰으로 5시간/주간 한도 조회 + `.claude\projects\**\*.jsonl` 로컬 토큰 집계 (만료 시 1클릭 `[갱신]` 지원)
   * **OpenAI Codex:** `%USERPROFILE%\.codex\auth.json` Live API 조회 + `.codex\sessions\**\rollout-*.jsonl` 오프라인 폴백 지원
-  * **Gemini CLI:** `%USERPROFILE%\.gemini\tmp\**\chats\*.json` 로컬 세션 토큰·요청 집계
+  * **Antigravity / Gemini:** Antigravity 로컬 언어 서버 실시간 감지 + 공식 `agy` CLI 수동 `[조회]` (`Gemini` / `Claude·GPT` / `Argon` 5시간·주간 한도) + Gemini CLI 로컬 로그 폴백
 * **운영 API 비용 카드 (선택):**
   * **내 서버 연동:** `/api/superadmin/usage-report/overview` 형식의 사용량 리포트 API 연결 (원화/달러/기능별 비중)
   * **공식 Admin API 연동:** Anthropic Admin Key / OpenAI Admin Key 직접 조회

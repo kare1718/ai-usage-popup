@@ -1,3 +1,4 @@
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod gemini;
@@ -28,6 +29,12 @@ pub struct ProviderCache {
 }
 
 impl ProviderCache {
+    pub fn invalidate(&self, key: &str) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.remove(key);
+        }
+    }
+
     pub fn get_fresh(&self, key: &str, min_ttl: Duration, force: bool) -> Option<ProviderUsage> {
         let guard = self.entries.lock().ok()?;
         let entry = guard.get(key)?;
@@ -198,7 +205,7 @@ pub async fn fetch_dashboard(
 
     let gemini_fut = async {
         if settings.enabled_providers.gemini {
-            Some(gemini::fetch_gemini_usage().await)
+            Some(antigravity::fetch_antigravity_or_gemini_usage(cache, min_ttl, force).await)
         } else {
             None
         }

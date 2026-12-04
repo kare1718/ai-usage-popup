@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-popup"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight always-on-top desktop popup for tracking AI coding limits and API costs"
 authors = ["kare1718"]
 edition = "2021"

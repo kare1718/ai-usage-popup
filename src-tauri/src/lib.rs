@@ -135,6 +135,30 @@ async fn fetch_all_usage(
 }
 
 #[tauri::command]
+async fn refresh_provider_token(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<UsageDashboard, String> {
+    match provider_id.as_str() {
+        "claude" => providers::claude::delegate_claude_cli_refresh(&state.cache).await?,
+        "gemini" | "antigravity" => {
+            providers::antigravity::fetch_via_agy_cli(&state.cache).await?;
+        }
+        _ => return Err("해당 프로바이더는 수동 갱신을 지원하지 않습니다.".to_string()),
+    }
+
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "설정 잠금 오류".to_string())?
+        .clone();
+    let dashboard = providers::fetch_dashboard(&state.client, &state.cache, &settings, false).await;
+    check_and_notify_thresholds(&app, &state, &settings, &dashboard);
+    Ok(dashboard)
+}
+
+#[tauri::command]
 fn get_settings(app: AppHandle, state: State<'_, AppState>) -> Result<AppSettings, String> {
     let mut settings = state
         .settings
@@ -352,6 +376,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             fetch_all_usage,
+            refresh_provider_token,
             get_settings,
             save_settings,
             save_secret,

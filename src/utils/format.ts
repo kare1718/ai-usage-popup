@@ -9,7 +9,11 @@ export function formatTokens(n: number): string {
 export function formatUsd(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) return "$0.00";
   if (amount < 0.01) return "<$0.01";
-  return `$${amount.toFixed(amount >= 100 ? 1 : 2)}`;
+  const digits = amount >= 1000 ? 0 : amount >= 100 ? 1 : 2;
+  return `$${amount.toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
 }
 
 export function formatKrw(amount: number): string {
