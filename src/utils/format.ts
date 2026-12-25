@@ -1,4 +1,4 @@
-import type { UsageDashboard } from "../types";
+import type { SystemResourceSnapshot, UsageDashboard } from "../types";
 
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
@@ -6,6 +6,22 @@ export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}K`;
   return String(Math.round(n));
+}
+
+export function formatMemoryBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0MB";
+  const gib = bytes / (1024 * 1024 * 1024);
+  if (gib >= 1) {
+    return `${gib.toFixed(gib >= 10 ? 1 : 2)}GB`;
+  }
+  const mib = bytes / (1024 * 1024);
+  return `${Math.max(1, Math.round(mib))}MB`;
+}
+
+export function formatMemoryPairGb(usedBytes: number, totalBytes: number): string {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return "0 / 0GB";
+  const gib = 1024 * 1024 * 1024;
+  return `${(usedBytes / gib).toFixed(1)} / ${(totalBytes / gib).toFixed(0)}GB`;
 }
 
 export function formatUsd(amount: number): string {
@@ -114,8 +130,14 @@ export function getProviderShortCode(id: string): string {
 export function buildClipboardSummary(
   dashboard: UsageDashboard,
   displayMode: "used" | "remaining",
+  systemResources?: SystemResourceSnapshot | null,
 ): string {
   const lines = ["[TEAM 강인 AI 조교들 사용량 현황]"];
+  if (systemResources) {
+    lines.push(
+      `• PC 리소스: CPU ${Math.round(systemResources.cpuPercent)}% / RAM ${Math.round(systemResources.memoryPercent)}% (${formatMemoryPairGb(systemResources.memoryUsedBytes, systemResources.memoryTotalBytes)})`,
+    );
+  }
   for (const p of dashboard.providers) {
     if (p.windows.length > 0) {
       const parts = p.windows.map((w) => {

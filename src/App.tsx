@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
+  Cpu,
   Download,
   Maximize2,
   Minimize2,
@@ -20,6 +21,7 @@ import {
   dockToEdge,
   fetchAllUsage,
   fetchLiveActivities,
+  fetchSystemResources,
   getSettings,
   hideToTray,
   installAppUpdate,
@@ -30,6 +32,7 @@ import {
   setEdgePeek,
   setWindowSize,
   subscribeActivityEvents,
+  subscribeSystemEvents,
   subscribeTrayEvents,
 } from "./api/tauri";
 import teamKanginLogo from "./assets/team-kangin-dark.png";
@@ -37,17 +40,21 @@ import { PixelMascot } from "./components/PixelMascot";
 import { ProviderRow } from "./components/ProviderRow";
 import { ServiceApiSection } from "./components/ServiceApiSection";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { SystemMonitorSection } from "./components/SystemMonitorSection";
 import {
   APP_VERSION,
   type AppSettings,
   DEFAULT_SETTINGS,
   type ProviderActivity,
+  type SystemResourceSnapshot,
   type TaskCompletedEvent,
   type UsageDashboard,
 } from "./types";
 import {
   buildClipboardSummary,
   formatCompactKrw,
+  formatMemoryBytes,
+  formatMemoryPairGb,
   formatRelativeTime,
   formatTokens,
   getProviderAccent,
@@ -57,14 +64,15 @@ import {
 
 const NORMAL_FULL_WIDTH = 404;
 const LARGE_FULL_WIDTH = 436;
-const NORMAL_COMPACT_WIDTH = 484;
-const LARGE_COMPACT_WIDTH = 524;
+const NORMAL_COMPACT_WIDTH = 552;
+const LARGE_COMPACT_WIDTH = 596;
 const COMPACT_HEIGHT = 48;
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [dashboard, setDashboard] = useState<UsageDashboard | null>(null);
   const [activities, setActivities] = useState<Record<string, ProviderActivity>>({});
+  const [systemResources, setSystemResources] = useState<SystemResourceSnapshot | null>(null);
   const [completedNotice, setCompletedNotice] = useState<TaskCompletedEvent | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -72,6 +80,7 @@ export default function App() {
   const [settingsHeight, setSettingsHeight] = useState<number>(620);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [serviceCollapsed, setServiceCollapsed] = useState(false);
+  const [systemCollapsed, setSystemCollapsed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [refreshingTokenId, setRefreshingTokenId] = useState<string | null>(null);
@@ -287,6 +296,39 @@ export default function App() {
     };
   }, [settings.showLiveActivity]);
 
+  // Live native PC resource & process occupancy stream (3s tick while visible)
+  useEffect(() => {
+    if (!settings.showSystemMonitor) {
+      setSystemResources(null);
+      return;
+    }
+
+    let cancelled = false;
+    void fetchSystemResources()
+      .then((snap) => {
+        if (!cancelled) setSystemResources(snap);
+      })
+      .catch(() => {
+        // Ignore transient OS query errors
+      });
+
+    let unlisten: (() => void) | undefined;
+    void subscribeSystemEvents((snap) => {
+      if (!cancelled) setSystemResources(snap);
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, [settings.showSystemMonitor]);
+
   // Local clock tick for countdowns & relative update labels (every 30s)
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -329,6 +371,7 @@ export default function App() {
 
   // Dynamically fit the frameless Tauri window to the rendered card size
   // When Settings is open, keep window size completely locked so there is zero jumping across tabs!
+  const hasSystemSnapshot = Boolean(systemResources);
   useEffect(() => {
     if (!inTauri || isPeeking) return;
     if (settings.compactMode && !showSettings) {
@@ -359,12 +402,15 @@ export default function App() {
     settings.compactMode,
     settings.fontSize,
     settings.showLiveActivity,
+    settings.showSystemMonitor,
     fullWidth,
     compactWidth,
     showSettings,
     settingsHeight,
     dashboard,
     activities,
+    hasSystemSnapshot,
+    systemCollapsed,
     completedNotice,
     expandedId,
     serviceCollapsed,
@@ -473,7 +519,11 @@ export default function App() {
   async function handleCopySummary() {
     if (!dashboard) return;
     try {
-      const text = buildClipboardSummary(dashboard, settings.displayMode);
+      const text = buildClipboardSummary(
+        dashboard,
+        settings.displayMode,
+        settings.showSystemMonitor ? systemResources : null,
+      );
       await navigator.clipboard.writeText(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
@@ -679,6 +729,38 @@ export default function App() {
                     </span>
                   </span>
                 )}
+
+              {settings.showSystemMonitor && systemResources && (
+                <span
+                  className="compact-metric"
+                  title={`PC 점유율 — CPU ${systemResources.cpuPercent.toFixed(1)}% · RAM ${Math.round(
+                    systemResources.memoryPercent,
+                  )}% (${formatMemoryPairGb(
+                    systemResources.memoryUsedBytes,
+                    systemResources.memoryTotalBytes,
+                  )})${
+                    systemResources.topCpuProcesses[0]
+                      ? ` · 상위: ${systemResources.topCpuProcesses[0].displayName} (${systemResources.topCpuProcesses[0].cpuPercent.toFixed(1)}% / ${formatMemoryBytes(
+                          systemResources.topCpuProcesses[0].memoryBytes,
+                        )})`
+                      : ""
+                  }`}
+                  data-tauri-drag-region
+                >
+                  <span className="compact-divider" />
+                  <Cpu size={12} className="compact-sys-icon" />
+                  <span
+                    className={`compact-val tone-${getThresholdTone(
+                      systemResources.cpuPercent,
+                      settings.warnThreshold,
+                      settings.criticalThreshold,
+                    )}`}
+                    data-tauri-drag-region
+                  >
+                    {Math.round(systemResources.cpuPercent)}%
+                  </span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -881,6 +963,16 @@ export default function App() {
                 <div className="error-banner">{errorMsg}</div>
               ) : (
                 <>
+                  {settings.showSystemMonitor && (
+                    <SystemMonitorSection
+                      snapshot={systemResources}
+                      warnThreshold={settings.warnThreshold}
+                      criticalThreshold={settings.criticalThreshold}
+                      collapsed={systemCollapsed}
+                      onToggleCollapse={() => setSystemCollapsed((v) => !v)}
+                    />
+                  )}
+
                   <div className="providers-stack">
                     {visibleProviders.length === 0 ? (
                       <div className="empty-state">

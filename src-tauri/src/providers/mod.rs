@@ -6,6 +6,7 @@ pub mod copilot;
 pub mod gemini;
 pub mod grok;
 pub mod service_api;
+pub mod system_monitor;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

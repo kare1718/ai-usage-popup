@@ -382,6 +382,20 @@ export function SettingsPanel({
 
             <label className="setting-row">
               <div>
+                <div>PC 프로세스 점유율 표시</div>
+                <div className="setting-sub">CPU · 메모리 및 상위·AI 조교 프로세스 실시간 점유율</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.showSystemMonitor}
+                onChange={(e) =>
+                  setDraft({ ...draft, showSystemMonitor: e.target.checked })
+                }
+              />
+            </label>
+
+            <label className="setting-row">
+              <div>
                 <div>작업 완료 알림</div>
                 <div className="setting-sub">작업 중이던 AI 세션이 완료되면 Windows 알림 표시</div>
               </div>

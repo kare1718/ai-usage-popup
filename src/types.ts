@@ -102,6 +102,33 @@ export interface TaskCompletedEvent {
   completedAt: string;
 }
 
+export interface ProcessUsageItem {
+  key: string;
+  displayName: string;
+  rawName: string;
+  processCount: number;
+  cpuPercent: number;
+  memoryBytes: number;
+  memoryPercent: number;
+  isAiAssistant: boolean;
+  isSelf: boolean;
+}
+
+export interface SystemResourceSnapshot {
+  cpuPercent: number;
+  logicalCores: number;
+  memoryUsedBytes: number;
+  memoryTotalBytes: number;
+  memoryPercent: number;
+  totalProcesses: number;
+  aiCpuPercent: number;
+  aiMemoryBytes: number;
+  topCpuProcesses: ProcessUsageItem[];
+  topMemProcesses: ProcessUsageItem[];
+  aiProcesses: ProcessUsageItem[];
+  sampledAt: string;
+}
+
 export interface AppSettings {
   alwaysOnTop: boolean;
   opacity: number;
@@ -123,6 +150,7 @@ export interface AppSettings {
   autoUpdate: boolean;
   showLiveActivity: boolean;
   notifyTaskComplete: boolean;
+  showSystemMonitor: boolean;
   hideUnconfigured: boolean;
   windowX?: number | null;
   windowY?: number | null;
@@ -130,7 +158,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.3.3";
+export const APP_VERSION = "0.4.0";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -153,6 +181,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoUpdate: true,
   showLiveActivity: true,
   notifyTaskComplete: true,
+  showSystemMonitor: true,
   hideUnconfigured: false,
   windowX: null,
   windowY: null,

@@ -1,11 +1,12 @@
 # TEAM 강인 AI 조교들
 
-Windows 화면 가장자리에 착 붙여두고 **Claude Code · OpenAI Codex · Antigravity · Gemini · Grok · GitHub Copilot** 한도와 **실시간 작업 내용**, **운영 서비스 API 비용**을 한눈에 확인하는 초경량 플로팅 팝업 위젯입니다. (Tauri 2 + React + Rust)
+Windows 화면 가장자리에 착 붙여두고 **Claude Code · OpenAI Codex · Antigravity · Gemini · Grok · GitHub Copilot** 한도와 **실시간 세션 목록**, **PC 리소스 · 프로세스 점유율**, **운영 서비스 API 비용**을 한눈에 확인하는 초경량 플로팅 팝업 위젯입니다. (Tauri 2 + React + Rust)
 
 ---
 
-## 주요 기능 (v0.3.2)
+## 주요 기능 (v0.4.0)
 
+* **실시간 PC 리소스 · 프로세스 점유율 모니터 (Win32 네이티브 초경량 측정):** 외부 PowerShell 호출 없이 Rust 네이티브 API로 3초마다 전체 **CPU · 메모리(RAM) 점유율**과 멀티 프로세스 앱 합산 점유율(`Chrome ×14`, `Claude Code`, `Antigravity`, `VS Code`, `OpenAI Codex` 등)을 실시간 표시합니다. **`전체 상위` / `AI 조교` 필터**와 **`CPU순` / `메모리순` 정렬**을 1클릭 전환할 수 있으며, 트레이로 숨기면 백그라운드 측정을 자동 일시정지해 CPU 점유율 0%를 유지합니다.
 * **실시간 세션 목록 & 작업 완료 알림 (5초 간격 로컬 초경량 감지):** Claude Code · Codex · Antigravity · Gemini CLI · Grok에서 실행 중이거나 방금 끝난 **세션명(대화 제목)**을 각 카드에 최대 3개까지 표시합니다(`작업 중` / `완료`). 작업 중이던 세션이 끝나면 팝업이 트레이나 벽면에 숨어 있어도 **Windows 완료 알림**과 팝업 배너로 즉시 알려줍니다. *(외부 API 호출 없이 로컬 세션 파일만 초경량 읽기)*
 * **완전 자동 업데이트 (클릭 불필요):** `team-kangin-ai-assistants-setup.exe` 설치 버전에서 새 버전이 출시되면 앱 시작 4초 후 및 1시간마다 확인하여 **자동으로 다운로드 → 조용히 설치 → 재실행**됩니다. (설정에서 켜기/끄기 가능)
 * **공식 TEAM KANG:IN 로고 & 실시간 표정 반응형 도트 캐릭터 (AI 조교 6종):** 상단 헤더·미니 바·설정에 공식 TEAM KANG:IN 로고를 적용했으며, Claude(클로드 크랩) · Codex(에메랄드 봇) · Antigravity(블루 호버 봇) · Gemini(픽셀 스타) · Grok(쌍안테나 바이저 봇) · Copilot(파일럿 봇)이 사용량 구간(여유 / 주의 💧 / 임박 `!` / 대기 `z`)과 작업 상태에 따라 반응합니다.

@@ -4,7 +4,7 @@ mod providers;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -14,8 +14,9 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::models::{AppSettings, ProviderActivity, UsageDashboard};
+use crate::models::{AppSettings, ProviderActivity, SystemResourceSnapshot, UsageDashboard};
 use crate::providers::activity::ActivityTracker;
+use crate::providers::system_monitor::SystemMonitor;
 use crate::providers::ProviderCache;
 
 const APP_DISPLAY_NAME: &str = "TEAM 강인 AI 조교들";
@@ -30,6 +31,7 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub alerted: Mutex<HashMap<String, String>>,
     pub activity_tracker: Mutex<ActivityTracker>,
+    pub system_monitor: Arc<Mutex<SystemMonitor>>,
     pub move_seq: AtomicU64,
     pub programmatic_move: AtomicBool,
     pub is_peeking: AtomicBool,
@@ -474,7 +476,7 @@ fn set_window_size(
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    let w = width.clamp(280.0, 560.0);
+    let w = width.clamp(280.0, 640.0);
     let h = height.clamp(44.0, 820.0);
 
     let docked_edge = state
@@ -556,7 +558,7 @@ fn set_edge_peek(
         let ty = cur_y.clamp(top, (bottom - phys_h).max(top));
         set_pos_silently(&window, &state, tx, ty);
     } else {
-        let fw = full_width.clamp(280.0, 560.0);
+        let fw = full_width.clamp(280.0, 640.0);
         let fh = full_height.clamp(44.0, 820.0);
         let phys_w = (fw * scale).round() as i32;
         let phys_h = (fh * scale).round() as i32;
@@ -765,6 +767,7 @@ pub fn run() {
             settings: Mutex::new(initial_settings),
             alerted: Mutex::new(HashMap::new()),
             activity_tracker: Mutex::new(ActivityTracker::default()),
+            system_monitor: Arc::new(Mutex::new(SystemMonitor::default())),
             move_seq: AtomicU64::new(0),
             programmatic_move: AtomicBool::new(false),
             is_peeking: AtomicBool::new(false),
@@ -947,6 +950,45 @@ pub fn run() {
                 }
             });
 
+            // Background 3-second native PC resource & process occupancy sampler
+            // Pauses automatically when hidden to tray or peeking so background CPU stays 0%!
+            let sys_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+                loop {
+                    let should_sample = {
+                        let state = sys_handle.state::<AppState>();
+                        let enabled = state
+                            .settings
+                            .lock()
+                            .map(|s| s.show_system_monitor)
+                            .unwrap_or(true);
+                        let peeking = state.is_peeking.load(Ordering::SeqCst);
+                        let visible = sys_handle
+                            .get_webview_window("main")
+                            .and_then(|w| w.is_visible().ok())
+                            .unwrap_or(false);
+                        enabled && visible && !peeking
+                    };
+
+                    if should_sample {
+                        let monitor = sys_handle.state::<AppState>().system_monitor.clone();
+                        if let Ok(Ok(snapshot)) = tokio::task::spawn_blocking(move || {
+                            monitor
+                                .lock()
+                                .map(|mut m| m.sample())
+                                .map_err(|_| "시스템 모니터 잠금 오류".to_string())
+                        })
+                        .await
+                        {
+                            let _ = sys_handle.emit("system:updated", &snapshot);
+                        }
+                    }
+
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -964,6 +1006,7 @@ pub fn run() {
             send_test_notification,
             launch_cli_setup,
             fetch_live_activities,
+            fetch_system_resources,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TEAM 강인 AI 조교들");
@@ -1010,4 +1053,19 @@ async fn fetch_live_activities(
         .map_err(|e| format!("작업 상태 조회 오류: {e}"))?;
     process_activity_snapshot(&app, &state, &snapshot);
     Ok(snapshot)
+}
+
+#[tauri::command]
+async fn fetch_system_resources(
+    state: State<'_, AppState>,
+) -> Result<SystemResourceSnapshot, String> {
+    let monitor = state.system_monitor.clone();
+    tokio::task::spawn_blocking(move || {
+        monitor
+            .lock()
+            .map(|mut m| m.sample())
+            .map_err(|_| "시스템 모니터 잠금 오류".to_string())
+    })
+    .await
+    .map_err(|e| format!("시스템 리소스 조회 오류: {e}"))?
 }
