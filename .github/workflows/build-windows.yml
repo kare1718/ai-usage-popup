@@ -3,8 +3,6 @@ name: Build Windows App
 on:
   push:
     branches: [main]
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -16,6 +14,73 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version & sync manifests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch --tags --force
+          $pkgJson = Get-Content "package.json" -Raw | ConvertFrom-Json
+          $baseVer = [version]$pkgJson.version
+
+          $maxTagVer = $null
+          $candidates = @()
+          $candidates += git tag -l "v*"
+          $relJson = gh release list --limit 30 --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0 -and $relJson) {
+            $candidates += ($relJson | ConvertFrom-Json | ForEach-Object { $_.tagName })
+          }
+
+          foreach ($t in $candidates) {
+            if ($t -match '^v(\d+\.\d+\.\d+)$') {
+              $v = [version]$Matches[1]
+              if ($null -eq $maxTagVer -or $v -gt $maxTagVer) {
+                $maxTagVer = $v
+              }
+            }
+          }
+
+          if ($null -ne $maxTagVer -and $baseVer -le $maxTagVer) {
+            $nextVer = "$($maxTagVer.Major).$($maxTagVer.Minor).$($maxTagVer.Build + 1)"
+          } else {
+            $nextVer = $pkgJson.version
+          }
+          $nextTag = "v$nextVer"
+          Write-Host "Resolved release version: $nextVer (tag: $nextTag, previous max tag: $maxTagVer)"
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+          $pkgRaw = [System.IO.File]::ReadAllText("$PWD/package.json")
+          $pkgRaw = [regex]::Replace($pkgRaw, '("version"\s*:\s*)"[^"]+"', "`${1}`"$nextVer`"", 1)
+          [System.IO.File]::WriteAllText("$PWD/package.json", $pkgRaw, $utf8NoBom)
+
+          if (Test-Path "package-lock.json") {
+            $lockJsonRaw = [System.IO.File]::ReadAllText("$PWD/package-lock.json")
+            $lockJsonRaw = [regex]::Replace($lockJsonRaw, '("name"\s*:\s*"ai-usage-popup",\s*"version"\s*:\s*)"[^"]+"', "`${1}`"$nextVer`"")
+            [System.IO.File]::WriteAllText("$PWD/package-lock.json", $lockJsonRaw, $utf8NoBom)
+          }
+
+          $tauriRaw = [System.IO.File]::ReadAllText("$PWD/src-tauri/tauri.conf.json")
+          $tauriRaw = [regex]::Replace($tauriRaw, '("version"\s*:\s*)"[^"]+"', "`${1}`"$nextVer`"", 1)
+          [System.IO.File]::WriteAllText("$PWD/src-tauri/tauri.conf.json", $tauriRaw, $utf8NoBom)
+
+          $cargoTomlRaw = [System.IO.File]::ReadAllText("$PWD/src-tauri/Cargo.toml")
+          $cargoTomlRaw = [regex]::Replace($cargoTomlRaw, '(?m)^version\s*=\s*"[^"]+"', "version = `"$nextVer`"", 1)
+          [System.IO.File]::WriteAllText("$PWD/src-tauri/Cargo.toml", $cargoTomlRaw, $utf8NoBom)
+
+          $cargoLockRaw = [System.IO.File]::ReadAllText("$PWD/src-tauri/Cargo.lock")
+          $cargoLockRaw = [regex]::Replace($cargoLockRaw, '(name\s*=\s*"ai-usage-popup"\r?\nversion\s*=\s*)"[^"]+"', "`${1}`"$nextVer`"", 1)
+          [System.IO.File]::WriteAllText("$PWD/src-tauri/Cargo.lock", $cargoLockRaw, $utf8NoBom)
+
+          $typesRaw = [System.IO.File]::ReadAllText("$PWD/src/types.ts")
+          $typesRaw = [regex]::Replace($typesRaw, 'export const APP_VERSION = "[^"]+";', "export const APP_VERSION = `"$nextVer`";", 1)
+          [System.IO.File]::WriteAllText("$PWD/src/types.ts", $typesRaw, $utf8NoBom)
+
+          "RELEASE_VERSION=$nextVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$nextTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -45,7 +110,7 @@ jobs:
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $native = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($native -ne $version -or ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version")) { throw "Version mismatch" }
+          if ($native -ne $version -or $version -ne $env:RELEASE_VERSION) { throw "Version mismatch" }
           npx playwright install chromium --only-shell
           npm run test:ui
 
@@ -64,9 +129,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
-          $pkg = Get-Content "package.json" -Raw | ConvertFrom-Json
-          $ver = $pkg.version
-          $tag = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME } else { "v$ver" }
+          $ver = $env:RELEASE_VERSION
+          $tag = $env:RELEASE_TAG
 
           Copy-Item "src-tauri/target/release/ai-usage-popup.exe" "release-assets/kangint-office-portable.exe"
 
@@ -110,12 +174,15 @@ jobs:
           name: kangint-office-windows-x64
           path: release-assets/*
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          name: "강인T 조교실 ${{ github.ref_name }}"
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: "강인T 조교실 ${{ env.RELEASE_TAG }}"
           generate_release_notes: true
+          make_latest: "true"
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

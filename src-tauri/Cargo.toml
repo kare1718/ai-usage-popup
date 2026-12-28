@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-popup"
-version = "1.0.1"
+version = "1.0.2"
 description = "강인T 조교실 — AI usage and task activity with pixel assistants"
 authors = ["kare1718"]
 edition = "2021"

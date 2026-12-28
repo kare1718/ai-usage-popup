@@ -148,6 +148,7 @@ export default function App() {
   const availableUpdateRef = useRef<AvailableUpdate | null>(null);
   const isUpdatingRef = useRef<boolean>(false);
   const autoUpdateAttemptedRef = useRef<string | null>(null);
+  const lastUpdateCheckMsRef = useRef<number>(Date.now());
   const lastActivitiesJsonRef = useRef<string>("{}");
   const completedTimerRef = useRef<number | null>(null);
   const [cheers, setCheers] = useState<Record<string, number>>({});
@@ -299,6 +300,7 @@ export default function App() {
       if (!inTauri) {
         return "데스크톱 앱에서 업데이트를 확인할 수 있습니다.";
       }
+      lastUpdateCheckMsRef.current = Date.now();
       try {
         const found = await checkForAppUpdate();
         if (found) {
@@ -323,6 +325,21 @@ export default function App() {
       }
     },
     [inTauri, handleInstallUpdate],
+  );
+
+  const maybeCheckForUpdate = useCallback(
+    (minElapsedMs = 30_000) => {
+      if (
+        !inTauri ||
+        !profileReady ||
+        isUpdatingRef.current ||
+        Date.now() - lastUpdateCheckMsRef.current < minElapsedMs
+      ) {
+        return;
+      }
+      void runUpdateCheck(true);
+    },
+    [inTauri, profileReady, runUpdateCheck],
   );
 
   // Initial load: settings first, then usage
@@ -356,7 +373,7 @@ export default function App() {
     };
   }, [loadUsage]);
 
-  // Automatic update check & hands-free install: 4s after startup + every 60 minutes
+  // Automatic update check & hands-free install: 4s after startup, every 2 minutes, and on focus
   useEffect(() => {
     if (!inTauri || !profileReady) return;
     const initTimer = window.setTimeout(() => {
@@ -366,13 +383,22 @@ export default function App() {
       () => {
         void runUpdateCheck(true);
       },
-      60 * 60 * 1000,
+      2 * 60 * 1000,
     );
+    const onWake = () => {
+      if (document.visibilityState === "visible") {
+        maybeCheckForUpdate(30_000);
+      }
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
     return () => {
       window.clearTimeout(initTimer);
       window.clearInterval(periodic);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
     };
-  }, [inTauri, profileReady, runUpdateCheck]);
+  }, [inTauri, profileReady, runUpdateCheck, maybeCheckForUpdate]);
 
   // Auto-poll usage
   useEffect(() => {
@@ -566,6 +592,7 @@ export default function App() {
         }
       } else if ((e.key === "r" || e.key === "R") && !e.ctrlKey && !e.metaKey) {
         void loadUsage(true);
+        maybeCheckForUpdate(15_000);
       } else if (
         (e.key === "m" || e.key === "M") &&
         !e.ctrlKey &&
@@ -632,6 +659,7 @@ export default function App() {
     }
     if (isPeeking) {
       setIsPeeking(false);
+      maybeCheckForUpdate(30_000);
       const w = settings.compactMode ? compactWidth : fullWidth;
       const h = settings.compactMode
         ? COMPACT_HEIGHT
@@ -971,7 +999,10 @@ export default function App() {
       aria-label="사용량 새로고침"
       title="새로고침 (R)"
       disabled={refreshing}
-      onClick={() => void loadUsage(true)}
+      onClick={() => {
+        void loadUsage(true);
+        maybeCheckForUpdate(15_000);
+      }}
     >
       <RefreshCw size={15} className={refreshing ? "spin" : ""} />
     </button>
