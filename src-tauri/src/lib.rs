@@ -1,10 +1,11 @@
 mod config;
+mod desk;
 mod models;
 mod providers;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -14,24 +15,26 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::models::{AppSettings, ProviderActivity, SystemResourceSnapshot, UsageDashboard};
+use crate::models::{AppSettings, ProviderActivity, UsageDashboard};
 use crate::providers::activity::ActivityTracker;
-use crate::providers::system_monitor::SystemMonitor;
 use crate::providers::ProviderCache;
 
-const APP_DISPLAY_NAME: &str = "TEAM 강인 AI 조교들";
+const APP_DISPLAY_NAME: &str = "강인T 조교실";
 const TRAY_ID: &str = "main-tray";
 const SNAP_THRESHOLD_LOGICAL: f64 = 28.0;
 const PEEK_WIDTH_LOGICAL: f64 = 12.0;
 const PEEK_HEIGHT_LOGICAL: f64 = 128.0;
 
 pub struct AppState {
+    pub inbox: Mutex<desk::Inbox>,
     pub client: reqwest::Client,
     pub cache: ProviderCache,
     pub settings: Mutex<AppSettings>,
     pub alerted: Mutex<HashMap<String, String>>,
+    pub cli_cancel: providers::cli::Cancel,
+    pub startup_warnings: Mutex<Vec<String>>,
+    pub scan_gate: tokio::sync::Mutex<()>,
     pub activity_tracker: Mutex<ActivityTracker>,
-    pub system_monitor: Arc<Mutex<SystemMonitor>>,
     pub move_seq: AtomicU64,
     pub programmatic_move: AtomicBool,
     pub is_peeking: AtomicBool,
@@ -39,6 +42,12 @@ pub struct AppState {
 
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        if app.state::<AppState>().is_peeking.load(Ordering::SeqCst) {
+            let _ = window.show();
+            let _ = app.emit("office:expand", ());
+            let _ = window.set_focus();
+            return;
+        }
         let visible = window.is_visible().unwrap_or(false);
         if visible {
             let _ = window.hide();
@@ -82,15 +91,11 @@ fn restore_or_default_position(app: &AppHandle) {
         return;
     };
     let state = app.state::<AppState>();
-    let saved_pos = state
-        .settings
-        .lock()
-        .ok()
-        .map(|s| (s.window_x, s.window_y));
+    let saved_pos = state.settings.lock().ok().map(|s| (s.window_x, s.window_y));
 
     let win_size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-        width: 404,
-        height: 540,
+        width: 376,
+        height: 504,
     });
 
     // If we have a saved position, verify it's still inside one of the connected monitors
@@ -184,12 +189,16 @@ fn snap_window_to_monitor_edges(app: &AppHandle) {
     }
 
     if let Ok(mut guard) = state.settings.lock() {
-        let edge_changed = guard.docked_edge != docked_edge;
+        let changed = guard.docked_edge != docked_edge
+            || guard.window_x != Some(target_x)
+            || guard.window_y != Some(target_y);
         guard.window_x = Some(target_x);
         guard.window_y = Some(target_y);
         guard.docked_edge = docked_edge;
-        let _ = config::save_settings(&guard);
-        if edge_changed {
+        if changed {
+            if let Err(error) = config::save_settings(&guard) {
+                let _ = app.emit("settings:error", error);
+            }
             let _ = app.emit("settings:updated", guard.clone());
         }
     };
@@ -205,8 +214,8 @@ fn apply_dock_to_edge(app: &AppHandle, edge: &str) -> Result<AppSettings, String
     let (left, top, right, bottom, scale) = monitor_work_bounds(&window)
         .ok_or_else(|| "모니터 정보를 가져올 수 없습니다.".to_string())?;
     let size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-        width: (404.0 * scale) as u32,
-        height: (540.0 * scale) as u32,
+        width: (376.0 * scale) as u32,
+        height: (504.0 * scale) as u32,
     });
     let w = size.width as i32;
     let h = size.height as i32;
@@ -250,7 +259,26 @@ fn apply_dock_to_edge(app: &AppHandle, edge: &str) -> Result<AppSettings, String
     Ok(updated)
 }
 
-fn update_tray_tooltip(app: &AppHandle, dashboard: &UsageDashboard) {
+fn current_window(w: &crate::models::QuotaWindow) -> bool {
+    w.used_percent.is_finite()
+        && w.resets_at
+            .as_deref()
+            .and_then(|x| chrono::DateTime::parse_from_rfc3339(x).ok())
+            .is_none_or(|t| t > chrono::Utc::now())
+}
+
+fn percentage(n: f64) -> String {
+    let n = n.clamp(0., 100.);
+    if n > 0. && n < 1. {
+        "<1%".into()
+    } else if n > 99. && n < 100. {
+        ">99%".into()
+    } else {
+        format!("{n:.0}%")
+    }
+}
+
+fn update_tray_tooltip(app: &AppHandle, dashboard: &UsageDashboard, settings: &AppSettings) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -260,10 +288,25 @@ fn update_tray_tooltip(app: &AppHandle, dashboard: &UsageDashboard) {
             let summary: Vec<String> = p
                 .windows
                 .iter()
+                .filter(|w| current_window(w))
                 .take(2)
-                .map(|w| format!("{} {}%", w.label, w.used_percent.round() as u64))
+                .map(|w| {
+                    let used = w.used_percent.clamp(0.0, 100.0);
+                    if settings.display_mode == "remaining" {
+                        format!("{} {} 남음", w.label, percentage(100.0 - used))
+                    } else {
+                        format!("{} {} 사용", w.label, percentage(used))
+                    }
+                })
                 .collect();
-            lines.push(format!("{}: {}", p.name, summary.join(" · ")));
+            if summary.is_empty() {
+                continue;
+            }
+            lines.push(format!(
+                "{}: {}",
+                settings.assistant_name(&p.id, &p.name),
+                summary.join(" · ")
+            ));
         }
     }
     let _ = tray.set_tooltip(Some(lines.join("\n")));
@@ -283,7 +326,15 @@ fn check_and_notify_thresholds(
     };
 
     for provider in &dashboard.providers {
+        if !settings.enabled_providers.includes(&provider.id)
+            || !matches!(provider.status.as_str(), "ok" | "local_only")
+        {
+            continue;
+        }
         for win in &provider.windows {
+            if !current_window(win) {
+                continue;
+            }
             let level = if win.used_percent >= settings.critical_threshold {
                 Some("critical")
             } else if win.used_percent >= settings.warn_threshold {
@@ -313,23 +364,31 @@ fn check_and_notify_thresholds(
 
             let title = if level == "critical" {
                 format!(
-                    "[경고] {} {} 한도 {}% 도달",
-                    provider.name,
+                    "[경고] {} {} 한도 {} 도달",
+                    settings.assistant_name(&provider.id, &provider.name),
                     win.label,
-                    win.used_percent.round() as u64
+                    percentage(win.used_percent)
                 )
             } else {
                 format!(
-                    "[주의] {} {} 사용량 {}%",
-                    provider.name,
+                    "[주의] {} {} 사용량 {}",
+                    settings.assistant_name(&provider.id, &provider.name),
                     win.label,
-                    win.used_percent.round() as u64
+                    percentage(win.used_percent)
                 )
             };
-            let body = "곧 제한에 도달할 수 있습니다. 팝업에서 리셋 시간을 확인하세요.";
+            let body = "위젯에서 남은 한도와 초기화 시간을 확인하세요.";
 
-            let _ = app.notification().builder().title(&title).body(body).show();
-            alerted.insert(key, token);
+            if app
+                .notification()
+                .builder()
+                .title(&title)
+                .body(body)
+                .show()
+                .is_ok()
+            {
+                alerted.insert(key, token);
+            }
         }
     }
 }
@@ -339,6 +398,7 @@ async fn fetch_all_usage(
     app: AppHandle,
     state: State<'_, AppState>,
     force: Option<bool>,
+    progress: tauri::ipc::Channel<crate::models::ProviderUsage>,
 ) -> Result<UsageDashboard, String> {
     let settings = state
         .settings
@@ -346,13 +406,58 @@ async fn fetch_all_usage(
         .map_err(|_| "설정 잠금 오류".to_string())?
         .clone();
 
-    let dashboard =
-        providers::fetch_dashboard(&state.client, &state.cache, &settings, force.unwrap_or(false))
-            .await;
+    let dashboard = providers::fetch_dashboard(
+        &state.client,
+        &state.cache,
+        &settings,
+        force.unwrap_or(false),
+        Some(&progress),
+    )
+    .await;
 
-    update_tray_tooltip(&app, &dashboard);
+    // A slow initial scan can finish after a provider has been switched off.
+    let settings = state.settings.lock().map_err(|_| "설정 잠금 오류")?.clone();
+    let mut dashboard = dashboard;
+    dashboard
+        .providers
+        .retain(|p| settings.enabled_providers.includes(&p.id));
+    update_tray_tooltip(&app, &dashboard, &settings);
     check_and_notify_thresholds(&app, &state, &settings, &dashboard);
     Ok(dashboard)
+}
+
+#[tauri::command]
+fn cancel_refresh(state: State<'_, AppState>) {
+    state.cli_cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn retry_provider(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<crate::models::ProviderUsage, String> {
+    let mut settings = state.settings.lock().map_err(|_| "설정 잠금 오류")?.clone();
+    if !settings.enabled_providers.includes(&provider_id) {
+        return Err("표시를 끈 조교입니다.".into());
+    }
+    settings.enabled_providers = crate::models::EnabledProviders {
+        claude: provider_id == "claude",
+        codex: provider_id == "codex",
+        antigravity: provider_id == "antigravity",
+        gemini: provider_id == "gemini",
+        grok: provider_id == "grok",
+        copilot: provider_id == "copilot",
+    };
+    settings.show_service_api = false;
+    let result =
+        providers::fetch_dashboard(&state.client, &state.cache, &settings, true, None).await;
+    check_and_notify_thresholds(&app, &state, &settings, &result);
+    result
+        .providers
+        .into_iter()
+        .next()
+        .ok_or_else(|| "조회 결과가 없습니다.".into())
 }
 
 #[tauri::command]
@@ -361,10 +466,15 @@ async fn refresh_provider_token(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<UsageDashboard, String> {
+    state.cli_cancel.store(false, Ordering::SeqCst);
     match provider_id.as_str() {
-        "claude" => providers::claude::delegate_claude_cli_refresh(&state.cache).await?,
+        "claude" => {
+            providers::claude::delegate_claude_cli_refresh(&state.cache, state.cli_cancel.clone())
+                .await?
+        }
         "gemini" | "antigravity" => {
-            providers::antigravity::fetch_via_agy_cli(&state.cache).await?;
+            providers::antigravity::fetch_via_agy_cli(&state.cache, state.cli_cancel.clone())
+                .await?;
         }
         _ => return Err("해당 프로바이더는 수동 갱신을 지원하지 않습니다.".to_string()),
     }
@@ -374,10 +484,20 @@ async fn refresh_provider_token(
         .lock()
         .map_err(|_| "설정 잠금 오류".to_string())?
         .clone();
-    let dashboard = providers::fetch_dashboard(&state.client, &state.cache, &settings, false).await;
-    update_tray_tooltip(&app, &dashboard);
+    let dashboard =
+        providers::fetch_dashboard(&state.client, &state.cache, &settings, false, None).await;
+    update_tray_tooltip(&app, &dashboard, &settings);
     check_and_notify_thresholds(&app, &state, &settings, &dashboard);
     Ok(dashboard)
+}
+
+#[tauri::command]
+fn take_startup_warnings(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .startup_warnings
+        .lock()
+        .map(|mut w| std::mem::take(&mut *w))
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -400,22 +520,52 @@ fn save_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let saved = config::save_settings(&settings)?;
-
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(saved.always_on_top);
+    let mut next = settings;
+    let previous = state.settings.lock().map_err(|_| "설정 잠금 오류")?.clone();
+    if next.service_api_config.mode == "custom_server" {
+        config::server_url(&next.service_api_config)?;
     }
-
     let autolaunch = app.autolaunch();
-    if saved.autostart {
-        let _ = autolaunch.enable();
-    } else {
-        let _ = autolaunch.disable();
+    let was_enabled = autolaunch.is_enabled().unwrap_or(previous.autostart);
+    let change_startup = |enabled: bool| {
+        if enabled {
+            autolaunch.enable()
+        } else {
+            autolaunch.disable()
+        }
+    };
+    if was_enabled != next.autostart {
+        change_startup(next.autostart).map_err(|e| format!("시작 프로그램 설정 실패 · {e}"))?;
     }
-
-    if let Ok(mut guard) = state.settings.lock() {
+    let apply_top = |on: bool| -> Result<(), String> {
+        if let Some(w) = app.get_webview_window("main") {
+            w.set_always_on_top(on)
+                .map_err(|e| format!("항상 위 설정 실패 · {e}"))?;
+        }
+        Ok(())
+    };
+    let result = (|| -> Result<AppSettings, String> {
+        if previous.always_on_top != next.always_on_top {
+            apply_top(next.always_on_top)?;
+        }
+        let mut guard = state.settings.lock().map_err(|_| "설정 잠금 오류")?;
+        // The native window owns its position, including moves on the same edge.
+        next.window_x = guard.window_x;
+        next.window_y = guard.window_y;
+        next.docked_edge = guard.docked_edge.clone();
+        let saved = config::save_settings(&next)?;
         *guard = saved.clone();
+        Ok(saved)
+    })();
+    if result.is_err() {
+        if previous.always_on_top != next.always_on_top {
+            let _ = apply_top(previous.always_on_top);
+        }
+        if was_enabled != next.autostart {
+            let _ = change_startup(was_enabled);
+        }
     }
+    let saved = result?;
     Ok(saved)
 }
 
@@ -424,7 +574,13 @@ fn save_secret(
     state: State<'_, AppState>,
     key_name: String,
     value: String,
+    scope: Option<crate::models::ServiceApiConfig>,
 ) -> Result<AppSettings, String> {
+    let value = if key_name == config::SECRET_CUSTOM_AUTH {
+        config::wrap_server_secret(&scope.ok_or("리포트 주소가 필요합니다.")?, &value)?
+    } else {
+        value
+    };
     config::set_secret(&key_name, &value)?;
     let mut guard = state
         .settings
@@ -457,8 +613,15 @@ fn set_always_on_top(
             .map_err(|e| format!("항상 위 설정 실패: {e}"))?;
     }
     if let Ok(mut guard) = state.settings.lock() {
+        let old = guard.always_on_top;
         guard.always_on_top = enabled;
-        let _ = config::save_settings(&guard);
+        if let Err(e) = config::save_settings(&guard) {
+            guard.always_on_top = old;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_always_on_top(old);
+            }
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -476,7 +639,7 @@ fn set_window_size(
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    let w = width.clamp(280.0, 640.0);
+    let w = width.clamp(280.0, 560.0);
     let h = height.clamp(44.0, 820.0);
 
     let docked_edge = state
@@ -537,6 +700,8 @@ fn set_edge_peek(
         return Ok(());
     }
 
+    let pinned = state.settings.lock().is_ok_and(|s| s.always_on_top);
+    let _ = window.set_always_on_top(peeking || pinned);
     state.is_peeking.store(peeking, Ordering::SeqCst);
 
     let Some((left, top, right, bottom, scale)) = monitor_work_bounds(&window) else {
@@ -558,7 +723,7 @@ fn set_edge_peek(
         let ty = cur_y.clamp(top, (bottom - phys_h).max(top));
         set_pos_silently(&window, &state, tx, ty);
     } else {
-        let fw = full_width.clamp(280.0, 640.0);
+        let fw = full_width.clamp(280.0, 560.0);
         let fh = full_height.clamp(44.0, 820.0);
         let phys_w = (fw * scale).round() as i32;
         let phys_h = (fh * scale).round() as i32;
@@ -587,7 +752,7 @@ fn send_test_notification(app: AppHandle) -> Result<(), String> {
     app.notification()
         .builder()
         .title(format!("{APP_DISPLAY_NAME} 알림 테스트"))
-        .body("사용량 임계치에 도달하면 이렇게 Windows 알림이 표시됩니다.")
+        .body("설정한 사용률에 도달하면 이곳에 알려 드립니다.")
         .show()
         .map_err(|e| format!("알림 전송 실패: {e}"))
 }
@@ -598,8 +763,9 @@ fn launch_cli_setup(provider_id: String) -> Result<(), String> {
     {
         use base64::Engine;
         let script = match provider_id.as_str() {
-            "claude" => r#"
-Write-Host "=== TEAM 강인 AI 조교들 : Claude Code 연결 ===" -ForegroundColor Cyan
+            "claude" => {
+                r#"
+Write-Host "=== 강인T 조교실 : Claude Code 연결 ===" -ForegroundColor Cyan
 $bin = (Get-Command claude -ErrorAction SilentlyContinue).Source
 if (-not $bin -and (Test-Path "$env:USERPROFILE\.local\bin\claude.exe")) { $bin = "$env:USERPROFILE\.local\bin\claude.exe" }
 if (-not $bin) {
@@ -611,9 +777,11 @@ if (-not $bin) {
 }
 Write-Host "`nClaude가 실행되면 /login 입력 후 브라우저에서 로그인하세요." -ForegroundColor Green
 if ($bin) { & $bin } else { Write-Host "새 PowerShell 창을 열고 claude 를 실행하세요." -ForegroundColor Yellow }
-"#,
-            "codex" => r#"
-Write-Host "=== TEAM 강인 AI 조교들 : OpenAI Codex 연결 ===" -ForegroundColor Cyan
+"#
+            }
+            "codex" => {
+                r#"
+Write-Host "=== 강인T 조교실 : OpenAI Codex 연결 ===" -ForegroundColor Cyan
 $cmd = Get-Command codex -ErrorAction SilentlyContinue
 if (-not $cmd) {
   Write-Host "OpenAI Codex CLI를 설치합니다..." -ForegroundColor Yellow
@@ -621,9 +789,11 @@ if (-not $cmd) {
 }
 Write-Host "`n브라우저 로그인을 진행합니다..." -ForegroundColor Green
 codex login
-"#,
-            "antigravity" => r#"
-Write-Host "=== TEAM 강인 AI 조교들 : Antigravity (agy) 연결 ===" -ForegroundColor Cyan
+"#
+            }
+            "antigravity" => {
+                r#"
+Write-Host "=== 강인T 조교실 : Antigravity (agy) 연결 ===" -ForegroundColor Cyan
 $bin = (Get-Command agy -ErrorAction SilentlyContinue).Source
 if (-not $bin) {
   foreach ($p in @("$env:LOCALAPPDATA\Antigravity\agy.exe", "$env:LOCALAPPDATA\Antigravity\bin\agy.exe", "$env:USERPROFILE\.local\bin\agy.exe")) {
@@ -639,9 +809,11 @@ if (-not $bin) {
 }
 Write-Host "`n1. Google OAuth 선택 -> 브라우저 로그인 -> 인증 코드 붙여넣기 후 /exit 로 종료하세요." -ForegroundColor Green
 if ($bin) { & $bin } else { Write-Host "새 PowerShell 창을 열고 agy 를 실행하세요." -ForegroundColor Yellow }
-"#,
-            "gemini" => r#"
-Write-Host "=== TEAM 강인 AI 조교들 : Gemini CLI 연결 ===" -ForegroundColor Cyan
+"#
+            }
+            "gemini" => {
+                r#"
+Write-Host "=== 강인T 조교실 : Gemini CLI 연결 ===" -ForegroundColor Cyan
 Write-Host "(참고: 개인 Google AI Pro 계정은 Antigravity(agy)에서 Gemini 한도가 표시됩니다.)" -ForegroundColor DarkYellow
 $cmd = Get-Command gemini -ErrorAction SilentlyContinue
 if (-not $cmd) {
@@ -650,9 +822,11 @@ if (-not $cmd) {
 }
 Write-Host "`nGemini CLI가 실행되면 Google 계정으로 로그인하세요." -ForegroundColor Green
 gemini
-"#,
-            "grok" => r#"
-Write-Host "=== TEAM 강인 AI 조교들 : Grok Build CLI 연결 ===" -ForegroundColor Cyan
+"#
+            }
+            "grok" => {
+                r#"
+Write-Host "=== 강인T 조교실 : Grok Build CLI 연결 ===" -ForegroundColor Cyan
 $bin = (Get-Command grok -ErrorAction SilentlyContinue).Source
 if (-not $bin -and (Test-Path "$env:USERPROFILE\.grok\bin\grok.exe")) { $bin = "$env:USERPROFILE\.grok\bin\grok.exe" }
 if (-not $bin) {
@@ -663,9 +837,11 @@ if (-not $bin) {
 }
 Write-Host "`n브라우저가 열리면 X / SuperGrok 계정으로 로그인하세요." -ForegroundColor Green
 if ($bin) { & $bin login } else { Write-Host "새 PowerShell 창을 열고 grok login 을 실행하세요." -ForegroundColor Yellow }
-"#,
-            "copilot" => r#"
-Write-Host "=== TEAM 강인 AI 조교들 : GitHub Copilot 연결 ===" -ForegroundColor Cyan
+"#
+            }
+            "copilot" => {
+                r#"
+Write-Host "=== 강인T 조교실 : GitHub Copilot 연결 ===" -ForegroundColor Cyan
 $cmd = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $cmd) {
   Write-Host "GitHub CLI (gh)를 설치합니다..." -ForegroundColor Yellow
@@ -674,8 +850,9 @@ if (-not $cmd) {
 }
 Write-Host "`nGitHub.com -> HTTPS -> Login with a web browser 순서로 로그인하세요." -ForegroundColor Green
 gh auth login
-"#,
-            _ => return Err("지원하지 않는 AI 조교입니다.".to_string()),
+"#
+            }
+            _ => return Err("지원하지 않는 서비스입니다.".to_string()),
         };
 
         let utf16_bytes: Vec<u8> = script
@@ -688,7 +865,7 @@ gh auth login
             .args([
                 "/C",
                 "start",
-                "TEAM 강인 CLI 연결",
+                "강인T 조교실 연결",
                 "powershell.exe",
                 "-NoProfile",
                 "-NoExit",
@@ -706,45 +883,20 @@ gh auth login
     }
 }
 
-#[cfg(windows)]
-fn cleanup_legacy_install_once() {
-    use std::path::PathBuf;
-    let Ok(local_app) = std::env::var("LOCALAPPDATA") else {
-        return;
-    };
-    let legacy_dir = PathBuf::from(&local_app).join("AI Usage Popup");
-    // Only remove if our current executable is NOT running from the legacy folder itself
-    let current_exe = std::env::current_exe().ok();
-    let running_in_legacy = current_exe
-        .as_ref()
-        .is_some_and(|p| p.starts_with(&legacy_dir));
-    if !running_in_legacy && legacy_dir.exists() {
-        let _ = std::fs::remove_dir_all(&legacy_dir);
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let start_menu = PathBuf::from(appdata)
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs");
-        let _ = std::fs::remove_file(start_menu.join("AI Usage Popup.lnk"));
-        let _ = std::fs::remove_dir_all(start_menu.join("AI Usage Popup"));
-    }
-    if let Some(desktop) = dirs::desktop_dir() {
-        let _ = std::fs::remove_file(desktop.join("AI Usage Popup.lnk"));
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(windows)]
-    std::thread::spawn(cleanup_legacy_install_once);
-
     let initial_settings = config::load_settings();
     let initial_shortcut = initial_settings.shortcut.clone();
     let initial_on_top = initial_settings.always_on_top;
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = app.emit("office:expand", ());
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -762,36 +914,75 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState {
+            inbox: Mutex::new(desk::Inbox::load()),
             client: providers::build_http_client(),
             cache: ProviderCache::default(),
             settings: Mutex::new(initial_settings),
             alerted: Mutex::new(HashMap::new()),
+            cli_cancel: Default::default(),
+            startup_warnings: Mutex::new(vec![]),
+            scan_gate: tokio::sync::Mutex::new(()),
             activity_tracker: Mutex::new(ActivityTracker::default()),
-            system_monitor: Arc::new(Mutex::new(SystemMonitor::default())),
             move_seq: AtomicU64::new(0),
             programmatic_move: AtomicBool::new(false),
             is_peeking: AtomicBool::new(false),
         })
         .setup(move |app| {
+            // Only apply this install-time opt-in on an explicit launch. Users can turn
+            // either switch off again without subsequent launches overriding their choice.
+            if std::env::args_os().any(|value| value == "--enable-office-start") {
+                let state = app.state::<AppState>();
+                if let Ok(mut next) = state.settings.lock() {
+                    let startup = app.autolaunch();
+                    let enabled = startup
+                        .enable()
+                        .and_then(|_| startup.is_enabled())
+                        .unwrap_or(false);
+                    next.autostart = enabled;
+                    next.edge_auto_hide = true;
+                    next.snap_to_edges = true;
+                    if next.docked_edge == "none" {
+                        next.docked_edge = "left".into()
+                    }
+                    if let Ok(mut warnings) = state.startup_warnings.lock() {
+                        if !enabled {
+                            warnings.push("Windows 시작 시 실행을 등록하지 못했습니다.".into())
+                        }
+                        if let Err(msg) = config::save_settings(&next) {
+                            warnings.push(msg);
+                        }
+                    }
+                };
+            }
             let toggle_item = MenuItem::with_id(
                 app,
                 "toggle",
-                "팝업 열기 / 숨기기 (Ctrl+Shift+U)",
+                "위젯 열기 / 숨기기 (Ctrl+Shift+U)",
                 true,
                 None::<&str>,
             )?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "지금 새로고침", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let dock_right =
-                MenuItem::with_id(app, "dock_right", "우측 모니터 벽에 붙이기", true, None::<&str>)?;
-            let dock_left =
-                MenuItem::with_id(app, "dock_left", "좌측 모니터 벽에 붙이기", true, None::<&str>)?;
+            let dock_right = MenuItem::with_id(
+                app,
+                "dock_right",
+                "오른쪽 가장자리에 붙이기",
+                true,
+                None::<&str>,
+            )?;
+            let dock_left = MenuItem::with_id(
+                app,
+                "dock_left",
+                "왼쪽 가장자리에 붙이기",
+                true,
+                None::<&str>,
+            )?;
             let dock_br =
-                MenuItem::with_id(app, "dock_br", "우측 하단 기본 위치", true, None::<&str>)?;
+                MenuItem::with_id(app, "dock_br", "오른쪽 아래로 이동", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let pin_item =
-                MenuItem::with_id(app, "pin", "항상 위 고정 전환", true, None::<&str>)?;
+                MenuItem::with_id(app, "pin", "항상 위에 고정 / 해제", true, None::<&str>)?;
             let update_item =
                 MenuItem::with_id(app, "check_update", "업데이트 확인", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
@@ -834,9 +1025,21 @@ pub fn run() {
                         if let Some(window) = app.get_webview_window("main") {
                             let state = app.state::<AppState>();
                             if let Ok(mut guard) = state.settings.lock() {
-                                guard.always_on_top = !guard.always_on_top;
-                                let _ = window.set_always_on_top(guard.always_on_top);
-                                let _ = config::save_settings(&guard);
+                                let next = !guard.always_on_top;
+                                if let Err(err) = window.set_always_on_top(next) {
+                                    let _ = app.emit(
+                                        "settings:error",
+                                        format!("항상 위 설정 실패 · {err}"),
+                                    );
+                                    return;
+                                }
+                                guard.always_on_top = next;
+                                if let Err(err) = config::save_settings(&guard) {
+                                    guard.always_on_top = !next;
+                                    let _ = window.set_always_on_top(!next);
+                                    let _ = app.emit("settings:error", err);
+                                    return;
+                                }
                                 let _ = app.emit("settings:updated", guard.clone());
                             };
                         }
@@ -874,10 +1077,21 @@ pub fn run() {
             } else {
                 initial_shortcut.as_str()
             };
-            let _ = app.global_shortcut().register(shortcut_str);
+            let warn = |message: String| {
+                if let Ok(mut warnings) = app.state::<AppState>().startup_warnings.lock() {
+                    warnings.push(message);
+                }
+            };
+            if let Err(e) = app.global_shortcut().register(shortcut_str) {
+                warn(format!(
+                    "단축키를 등록하지 못했습니다. 다른 앱에서 사용 중인지 확인하세요. {e}"
+                ));
+            }
 
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_always_on_top(initial_on_top);
+                if let Err(e) = window.set_always_on_top(initial_on_top) {
+                    warn(format!("항상 위 설정 실패 · {e}"));
+                }
                 restore_or_default_position(app.handle());
 
                 let win_clone = window.clone();
@@ -916,85 +1130,34 @@ pub fn run() {
             let bg_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1200)).await;
-                let mut last_emitted = String::new();
+                let mut last_emitted = HashMap::new();
                 loop {
-                    let (want_live, want_notify) = {
-                        let state = bg_handle.state::<AppState>();
-                        state
-                            .settings
-                            .lock()
-                            .map(|s| (s.show_live_activity, s.notify_task_complete))
-                            .unwrap_or((true, true))
-                    };
-
-                    if want_live || want_notify {
-                        if let Ok(snapshot) =
-                            tokio::task::spawn_blocking(providers::activity::scan_all_live_activities)
-                                .await
-                        {
-                            let state = bg_handle.state::<AppState>();
-                            process_activity_snapshot(&bg_handle, &state, &snapshot);
-
-                            if want_live {
-                                if let Ok(serialized) = serde_json::to_string(&snapshot) {
-                                    if serialized != last_emitted {
-                                        last_emitted = serialized;
-                                        let _ = bg_handle.emit("activity:updated", &snapshot);
-                                    }
-                                }
-                            }
+                    let state = bg_handle.state::<AppState>();
+                    if let Ok(snapshot) = read_activity(&bg_handle, &state).await {
+                        let live = state.settings.lock().is_ok_and(|s| s.show_live_activity);
+                        if live && last_emitted != snapshot {
+                            let _ = bg_handle.emit("activity:updated", &snapshot);
+                            last_emitted = snapshot;
+                        } else if !live {
+                            last_emitted.clear();
                         }
                     }
-
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            });
-
-            // Background 3-second native PC resource & process occupancy sampler
-            // Pauses automatically when hidden to tray or peeking so background CPU stays 0%!
-            let sys_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1600)).await;
-                loop {
-                    let should_sample = {
-                        let state = sys_handle.state::<AppState>();
-                        let enabled = state
-                            .settings
-                            .lock()
-                            .map(|s| s.show_system_monitor)
-                            .unwrap_or(true);
-                        let peeking = state.is_peeking.load(Ordering::SeqCst);
-                        let visible = sys_handle
-                            .get_webview_window("main")
-                            .and_then(|w| w.is_visible().ok())
-                            .unwrap_or(false);
-                        enabled && visible && !peeking
-                    };
-
-                    if should_sample {
-                        let monitor = sys_handle.state::<AppState>().system_monitor.clone();
-                        if let Ok(Ok(snapshot)) = tokio::task::spawn_blocking(move || {
-                            monitor
-                                .lock()
-                                .map(|mut m| m.sample())
-                                .map_err(|_| "시스템 모니터 잠금 오류".to_string())
-                        })
-                        .await
-                        {
-                            let _ = sys_handle.emit("system:updated", &snapshot);
-                        }
-                    }
-
-                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             });
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            desk::get_inbox,
+            desk::decide,
+            desk::open_work,
             fetch_all_usage,
             refresh_provider_token,
+            retry_provider,
+            cancel_refresh,
             get_settings,
+            take_startup_warnings,
             save_settings,
             save_secret,
             delete_secret,
@@ -1006,10 +1169,9 @@ pub fn run() {
             send_test_notification,
             launch_cli_setup,
             fetch_live_activities,
-            fetch_system_resources,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running TEAM 강인 AI 조교들");
+        .expect("error while running 강인T 조교실");
 }
 
 fn process_activity_snapshot(
@@ -1017,29 +1179,46 @@ fn process_activity_snapshot(
     state: &AppState,
     snapshot: &HashMap<String, ProviderActivity>,
 ) {
-    let notify_enabled = state
-        .settings
-        .lock()
-        .map(|s| s.notify_task_complete)
-        .unwrap_or(true);
-
+    let Ok(settings) = state.settings.lock().map(|s| s.clone()) else {
+        return;
+    };
     let completed = match state.activity_tracker.lock() {
         Ok(mut tracker) => tracker.process_snapshot(snapshot, chrono::Utc::now()),
         Err(_) => Vec::new(),
     };
 
-    if !notify_enabled || completed.is_empty() {
+    if completed.is_empty() {
         return;
     }
 
-    for ev in completed {
+    for mut ev in completed {
+        if !settings.enabled_providers.includes(&ev.provider_id) {
+            continue;
+        }
+        ev.provider_name = settings
+            .assistant_name(&ev.provider_id, &ev.provider_name)
+            .to_string();
+        if settings.show_live_activity {
+            let _ = app.emit("activity:completed", &ev);
+        }
+        if !settings.notify_task_complete {
+            continue;
+        }
         let title = format!("✓ {} 작업 완료", ev.provider_name);
-        let body = match &ev.project {
-            Some(proj) if !proj.is_empty() => format!("[{proj}] {}", ev.session_name),
-            _ => ev.session_name.clone(),
+        let body = if !settings.notification_titles || !settings.show_live_activity {
+            "맡은 일을 마쳤어요.".to_string()
+        } else {
+            match &ev.project {
+                Some(proj) if !proj.is_empty() => format!("[{proj}] {}", ev.session_name),
+                _ => ev.session_name.clone(),
+            }
         };
-        let _ = app.notification().builder().title(&title).body(&body).show();
-        let _ = app.emit("activity:completed", &ev);
+        let _ = app
+            .notification()
+            .builder()
+            .title(&title)
+            .body(&body)
+            .show();
     }
 }
 
@@ -1048,24 +1227,40 @@ async fn fetch_live_activities(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, ProviderActivity>, String> {
-    let snapshot = tokio::task::spawn_blocking(providers::activity::scan_all_live_activities)
-        .await
-        .map_err(|e| format!("작업 상태 조회 오류: {e}"))?;
-    process_activity_snapshot(&app, &state, &snapshot);
-    Ok(snapshot)
+    if !state.settings.lock().is_ok_and(|s| s.show_live_activity) {
+        return Ok(HashMap::new());
+    }
+    read_activity(&app, &state).await
 }
 
-#[tauri::command]
-async fn fetch_system_resources(
-    state: State<'_, AppState>,
-) -> Result<SystemResourceSnapshot, String> {
-    let monitor = state.system_monitor.clone();
-    tokio::task::spawn_blocking(move || {
-        monitor
-            .lock()
-            .map(|mut m| m.sample())
-            .map_err(|_| "시스템 모니터 잠금 오류".to_string())
+async fn read_activity(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<HashMap<String, ProviderActivity>, String> {
+    let _serial = state.scan_gate.lock().await;
+    let enabled = {
+        let s = state.settings.lock().map_err(|_| "설정 잠금 오류")?;
+        if !s.show_live_activity && !s.notify_task_complete {
+            return Ok(HashMap::new());
+        }
+        s.enabled_providers.clone()
+    };
+    let (mut snapshot, mut batch) = tokio::task::spawn_blocking(move || {
+        let mut batch = desk::Batch::default();
+        let result = providers::activity::scan_all_live_activities(&enabled, &mut batch);
+        (result, batch)
     })
     .await
-    .map_err(|e| format!("시스템 리소스 조회 오류: {e}"))?
+    .map_err(|e| format!("작업 상태 조회 오류: {e}"))?;
+    {
+        let s = state.settings.lock().map_err(|_| "설정 잠금 오류")?;
+        snapshot.retain(|id, _| s.enabled_providers.includes(id));
+    }
+    batch.include_others(&snapshot);
+    desk::ingest(app, state, batch);
+    process_activity_snapshot(app, state, &snapshot);
+    if !state.settings.lock().is_ok_and(|s| s.show_live_activity) {
+        snapshot.clear()
+    }
+    Ok(snapshot)
 }

@@ -12,6 +12,10 @@ fn default_display_mode() -> String {
     "used".to_string()
 }
 
+fn default_character_motion() -> String {
+    "system".into()
+}
+
 fn default_font_size() -> String {
     "normal".to_string()
 }
@@ -52,7 +56,7 @@ pub struct ProviderUsage {
 #[serde(rename_all = "camelCase")]
 pub struct CostBreakdownItem {
     pub label: String,
-    pub calls: u64,
+    pub calls: Option<u64>,
     pub cost_usd: f64,
     pub cost_krw: i64,
 }
@@ -66,8 +70,8 @@ pub struct ServiceApiUsage {
     /// ok | not_configured | error
     pub status: String,
     pub period_label: String,
-    pub total_calls: u64,
-    pub total_tokens: u64,
+    pub total_calls: Option<u64>,
+    pub total_tokens: Option<u64>,
     pub total_cost_usd: f64,
     pub total_cost_krw: i64,
     pub fx_rate: f64,
@@ -99,6 +103,20 @@ pub struct EnabledProviders {
     pub grok: bool,
     #[serde(default = "default_true")]
     pub copilot: bool,
+}
+
+impl EnabledProviders {
+    pub fn includes(&self, id: &str) -> bool {
+        match id {
+            "claude" => self.claude,
+            "codex" => self.codex,
+            "antigravity" => self.antigravity,
+            "gemini" => self.gemini,
+            "grok" => self.grok,
+            "copilot" => self.copilot,
+            _ => false,
+        }
+    }
 }
 
 impl Default for EnabledProviders {
@@ -147,7 +165,7 @@ impl Default for ServiceApiConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionActivity {
     /// Stable session key: "<provider_id>:<session_id>"
@@ -163,7 +181,7 @@ pub struct SessionActivity {
     pub completion_token: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderActivity {
     pub provider_id: String,
@@ -181,37 +199,6 @@ pub struct TaskCompletedEvent {
     pub project: Option<String>,
     pub session_name: String,
     pub completed_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProcessUsageItem {
-    pub key: String,
-    pub display_name: String,
-    pub raw_name: String,
-    pub process_count: u32,
-    pub cpu_percent: f64,
-    pub memory_bytes: u64,
-    pub memory_percent: f64,
-    pub is_ai_assistant: bool,
-    pub is_self: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SystemResourceSnapshot {
-    pub cpu_percent: f64,
-    pub logical_cores: u32,
-    pub memory_used_bytes: u64,
-    pub memory_total_bytes: u64,
-    pub memory_percent: f64,
-    pub total_processes: u32,
-    pub ai_cpu_percent: f64,
-    pub ai_memory_bytes: u64,
-    pub top_cpu_processes: Vec<ProcessUsageItem>,
-    pub top_mem_processes: Vec<ProcessUsageItem>,
-    pub ai_processes: Vec<ProcessUsageItem>,
-    pub sampled_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +229,10 @@ pub struct AppSettings {
     pub font_size: String,
     #[serde(default = "default_true")]
     pub show_mascots: bool,
+    #[serde(default = "default_character_motion")]
+    pub character_motion: String,
+    #[serde(default)]
+    pub nicknames: std::collections::BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub auto_update: bool,
     #[serde(default = "default_true")]
@@ -249,7 +240,7 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub notify_task_complete: bool,
     #[serde(default = "default_true")]
-    pub show_system_monitor: bool,
+    pub notification_titles: bool,
     #[serde(default)]
     pub hide_unconfigured: bool,
     #[serde(default)]
@@ -279,18 +270,75 @@ impl Default for AppSettings {
             snap_to_edges: true,
             edge_auto_hide: false,
             docked_edge: "right".to_string(),
-            display_mode: "used".to_string(),
+            display_mode: "remaining".to_string(),
             font_size: "normal".to_string(),
             show_mascots: true,
+            character_motion: default_character_motion(),
+            nicknames: Default::default(),
             auto_update: true,
             show_live_activity: true,
             notify_task_complete: true,
-            show_system_monitor: true,
+            notification_titles: true,
             hide_unconfigured: false,
             window_x: None,
             window_y: None,
             enabled_providers: EnabledProviders::default(),
             service_api_config: ServiceApiConfig::default(),
         }
+    }
+}
+
+impl AppSettings {
+    pub fn assistant_name<'a>(&'a self, id: &str, fallback: &'a str) -> &'a str {
+        if let Some(custom) = self
+            .nicknames
+            .get(id)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return custom;
+        }
+        match id {
+            "claude" => "클짱이",
+            "codex" => "코덱이",
+            "antigravity" => "둥실이",
+            "gemini" => "젬이",
+            "grok" => "그록이",
+            "copilot" => "파일이",
+            _ => fallback,
+        }
+    }
+}
+#[cfg(test)]
+mod office_tests {
+    use super::*;
+
+    #[test]
+    fn animation_choice_survives_reload() {
+        for choice in ["on", "off", "system"] {
+            let mut settings = AppSettings::default();
+            settings.character_motion = choice.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["characterMotion"], choice);
+            let decoded: AppSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(decoded.character_motion, choice);
+        }
+    }
+
+    #[test]
+    fn old_profiles_keep_preferences_and_pick_up_names() {
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("nicknames");
+        old.as_object_mut().unwrap().remove("characterMotion");
+        old["displayMode"] = serde_json::json!("used");
+        let mut settings: AppSettings = serde_json::from_value(old).unwrap();
+        assert_eq!(settings.display_mode, "used");
+        assert_eq!(settings.character_motion, "system");
+        assert_eq!(settings.assistant_name("claude", ""), "클짱이");
+        assert_eq!(settings.assistant_name("codex", ""), "코덱이");
+        settings.nicknames.insert("codex".into(), "  콩이 ".into());
+        let saved = serde_json::to_string(&settings).unwrap();
+        let next: AppSettings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(next.assistant_name("codex", ""), "콩이");
     }
 }

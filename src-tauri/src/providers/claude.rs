@@ -1,17 +1,17 @@
+use super::cli::{Cancel, LimitedCommand};
+use super::log_index::Index;
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use walkdir::WalkDir;
 
 use crate::models::{ProviderUsage, QuotaWindow};
 use crate::providers::{
-    estimate_token_cost_usd, home_dir, is_epoch_expired, now_iso, start_of_today_utc,
-    ProviderCache,
+    estimate_token_cost_usd, home_dir, is_epoch_expired, now_iso, start_of_today_utc, ProviderCache,
 };
 
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -130,7 +130,8 @@ fn read_os_store_credentials() -> Option<ClaudeCredentials> {
         if let Ok(entry) = keyring::Entry::new_with_target(target, target, &user_env) {
             if let Ok(secret) = entry.get_secret() {
                 if let Some(decoded) = decode_credential_blob(&secret) {
-                    if let Some(creds) = parse_credentials_json(&decoded, "자격 증명 관리자") {
+                    if let Some(creds) = parse_credentials_json(&decoded, "자격 증명 관리자")
+                    {
                         return Some(creds);
                     }
                 }
@@ -218,135 +219,109 @@ pub fn scan_claude_logs(claude_dir: &Path) -> LocalLogStats {
     let today_utc = start_of_today_utc();
     let week_cutoff = Utc::now() - chrono::Duration::days(7);
     let month_cutoff = Utc::now() - chrono::Duration::days(30);
-    let mtime_cutoff = SystemTime::now()
-        .checked_sub(Duration::from_secs(31 * 86_400))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-
-    let mut records: HashMap<String, DedupRecord> = HashMap::new();
-
-    for projects_dir in candidate_dirs {
-        if !projects_dir.exists() {
-            continue;
+    type Records = HashMap<String, DedupRecord>;
+    static INDEX: LazyLock<Mutex<Index<Records>>> = LazyLock::new(Default::default);
+    let mut index = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut records: HashMap<&str, DedupRecord> = HashMap::new();
+    for per_file in index.scan(&candidate_dirs, |records, line| {
+        if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
+            return;
         }
-        for entry in WalkDir::new(projects_dir)
-            .max_depth(5)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if !entry.file_type().is_file() {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            return;
+        };
+
+        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+            return;
+        }
+
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+        let Some(ts) = ts else { return };
+        if ts < month_cutoff {
+            return;
+        }
+
+        let Some(msg) = v.get("message").filter(|m| m.is_object()) else {
+            return;
+        };
+        let Some(usage) = msg.get("usage").filter(|u| u.is_object()) else {
+            return;
+        };
+
+        let dedup_key = match (
+            msg.get("id").and_then(Value::as_str),
+            v.get("requestId").and_then(Value::as_str),
+        ) {
+            (Some(mid), Some(rid)) => format!("{mid}:{rid}"),
+            (Some(mid), None) => mid.to_string(),
+            (None, Some(rid)) => rid.to_string(),
+            (None, None) => match v.get("uuid").and_then(Value::as_str) {
+                Some(u) => u.to_string(),
+                None => return,
+            },
+        };
+
+        let input = usage
+            .get("input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let output = usage
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cache_read = usage
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cache_write = usage
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        if input + output + cache_read + cache_write == 0 {
+            return;
+        }
+
+        let model = msg
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("claude-sonnet-5")
+            .to_string();
+
+        records
+            .entry(dedup_key)
+            .and_modify(|existing| {
+                existing.output = existing.output.max(output);
+                existing.input = existing.input.max(input);
+                existing.cache_read = existing.cache_read.max(cache_read);
+                existing.cache_write = existing.cache_write.max(cache_write);
+            })
+            .or_insert(DedupRecord {
+                ts,
+                model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+            });
+    }) {
+        for (id, rec) in per_file {
+            if rec.ts < month_cutoff {
                 continue;
             }
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(modified) = meta.modified() {
-                    if modified < mtime_cutoff {
-                        continue;
-                    }
-                }
-            }
-
-            let Ok(file) = File::open(path) else {
-                continue;
-            };
-            let reader = BufReader::new(file);
-
-            for line in reader.lines().map_while(Result::ok) {
-                if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-
-                if v.get("type").and_then(Value::as_str) != Some("assistant") {
-                    continue;
-                }
-
-                let ts = v
-                    .get("timestamp")
-                    .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc));
-                let Some(ts) = ts else { continue };
-                if ts < month_cutoff {
-                    continue;
-                }
-
-                let Some(msg) = v.get("message").filter(|m| m.is_object()) else {
-                    continue;
-                };
-                let Some(usage) = msg.get("usage").filter(|u| u.is_object()) else {
-                    continue;
-                };
-
-                let dedup_key = match (
-                    msg.get("id").and_then(Value::as_str),
-                    v.get("requestId").and_then(Value::as_str),
-                ) {
-                    (Some(mid), Some(rid)) => format!("{mid}:{rid}"),
-                    (Some(mid), None) => mid.to_string(),
-                    (None, Some(rid)) => rid.to_string(),
-                    (None, None) => match v.get("uuid").and_then(Value::as_str) {
-                        Some(u) => u.to_string(),
-                        None => continue,
-                    },
-                };
-
-                let input = usage
-                    .get("input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output = usage
-                    .get("output_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let cache_read = usage
-                    .get("cache_read_input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let cache_write = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-
-                if input + output + cache_read + cache_write == 0 {
-                    continue;
-                }
-
-                let model = msg
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or("claude-sonnet-5")
-                    .to_string();
-
-                records
-                    .entry(dedup_key)
-                    .and_modify(|existing| {
-                        if output > existing.output {
-                            existing.output = output;
-                        }
-                        if input > existing.input {
-                            existing.input = input;
-                        }
-                        if cache_read > existing.cache_read {
-                            existing.cache_read = cache_read;
-                        }
-                        if cache_write > existing.cache_write {
-                            existing.cache_write = cache_write;
-                        }
-                    })
-                    .or_insert(DedupRecord {
-                        ts,
-                        model,
-                        input,
-                        output,
-                        cache_read,
-                        cache_write,
-                    });
-            }
+            records
+                .entry(id)
+                .and_modify(|r| {
+                    r.input = r.input.max(rec.input);
+                    r.output = r.output.max(rec.output);
+                    r.cache_read = r.cache_read.max(rec.cache_read);
+                    r.cache_write = r.cache_write.max(rec.cache_write);
+                })
+                .or_insert_with(|| rec.clone());
         }
     }
 
@@ -495,7 +470,7 @@ pub fn parse_oauth_usage_response(json: &Value) -> Vec<QuotaWindow> {
     windows
 }
 
-fn find_claude_cli_path() -> Option<PathBuf> {
+pub(crate) fn find_claude_cli_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(home) = home_dir() {
@@ -521,8 +496,11 @@ fn find_claude_cli_path() -> Option<PathBuf> {
 }
 
 /// Safely delegate OAuth token refresh to the user's installed `claude` CLI on explicit click.
-pub async fn delegate_claude_cli_refresh(cache: &ProviderCache) -> Result<(), String> {
-    let status = tokio::task::spawn_blocking(|| {
+pub async fn delegate_claude_cli_refresh(
+    cache: &ProviderCache,
+    cancel: Cancel,
+) -> Result<(), String> {
+    let status = tokio::task::spawn_blocking(move || {
         let cli_args = [
             "-p",
             ".",
@@ -549,13 +527,13 @@ pub async fn delegate_claude_cli_refresh(cache: &ProviderCache) -> Result<(), St
                         .args(args)
                         .current_dir(std::env::temp_dir())
                         .creation_flags(CREATE_NO_WINDOW)
-                        .output()
+                        .limited(Duration::from_secs(25), &cancel)
                 } else {
                     std::process::Command::new(bin)
                         .args(cli_args)
                         .current_dir(std::env::temp_dir())
                         .creation_flags(CREATE_NO_WINDOW)
-                        .output()
+                        .limited(Duration::from_secs(25), &cancel)
                 }
             } else {
                 let mut args = vec!["/C", "claude"];
@@ -564,7 +542,7 @@ pub async fn delegate_claude_cli_refresh(cache: &ProviderCache) -> Result<(), St
                     .args(args)
                     .current_dir(std::env::temp_dir())
                     .creation_flags(CREATE_NO_WINDOW)
-                    .output()
+                    .limited(Duration::from_secs(25), &cancel)
             }
         }
         #[cfg(not(windows))]
@@ -573,12 +551,18 @@ pub async fn delegate_claude_cli_refresh(cache: &ProviderCache) -> Result<(), St
             std::process::Command::new("claude")
                 .args(cli_args)
                 .current_dir(std::env::temp_dir())
-                .output()
+                .limited(Duration::from_secs(25), &cancel)
         }
     })
     .await
     .map_err(|e| format!("CLI 실행 태스크 오류: {e}"))?
-    .map_err(|e| format!("claude CLI를 찾을 수 없습니다: {e}"))?;
+    .map_err(|e| match e.kind() {
+        std::io::ErrorKind::Interrupted => "갱신을 취소했습니다.".to_owned(),
+        std::io::ErrorKind::TimedOut => {
+            "응답 시간이 초과됐습니다. Claude 로그인 상태를 확인하세요.".to_owned()
+        }
+        _ => format!("Claude CLI 실행 실패 · {e}"),
+    })?;
 
     cache.invalidate(CACHE_KEY);
 
@@ -667,7 +651,7 @@ pub async fn fetch_claude_usage(
                 month_tokens: local.month_tokens,
                 month_cost_usd: Some(local.month_cost_usd),
                 detail: Some(format!(
-                    "OAuth 토큰 만료({}) — 위 [갱신] 버튼을 누르면 5시간·주간 한도가 바로 표시됩니다.",
+                    "OAuth 토큰 만료({}) — 먼저 Claude Code 로그인 상태를 확인하세요.",
                     creds.source_label
                 )),
                 fetched_at: now_iso(),
@@ -714,12 +698,8 @@ pub async fn fetch_claude_usage(
                 usage
             }
             Err(e) => {
-                let usage = error_with_local(
-                    creds.plan,
-                    local,
-                    "error",
-                    format!("응답 파싱 실패: {e}"),
-                );
+                let usage =
+                    error_with_local(creds.plan, local, "error", format!("응답 파싱 실패: {e}"));
                 cache.put(CACHE_KEY, usage.clone(), None);
                 usage
             }

@@ -1,266 +1,180 @@
-export type MascotMood = "happy" | "warn" | "critical" | "sleep";
-
-interface PixelMascotProps {
+export type MascotMood = "happy" | "warn" | "critical" | "sleep" | "cheer";
+interface Props {
   providerId: string;
   mood?: MascotMood;
   size?: number;
   className?: string;
+  working?: boolean;
 }
 
-function EyePair({
-  mood,
-  y,
-  leftX,
-  rightX,
-  happyColor,
-}: {
-  mood: MascotMood;
-  y: number;
-  leftX: number;
-  rightX: number;
-  happyColor: string;
-}) {
-  if (mood === "sleep") {
-    return (
-      <>
-        <rect x={leftX} y={y + 1} width="2" height="1" fill="#94a3b8" />
-        <rect x={rightX} y={y + 1} width="2" height="1" fill="#94a3b8" />
-      </>
-    );
-  }
-  if (mood === "critical") {
-    return (
-      <>
-        <rect x={leftX} y={y} width="1" height="1" fill="#f87171" />
-        <rect x={leftX + 1} y={y + 1} width="1" height="1" fill="#f87171" />
-        <rect x={leftX + 1} y={y} width="1" height="1" fill="#ef4444" />
-        <rect x={leftX} y={y + 1} width="1" height="1" fill="#ef4444" />
-        <rect x={rightX} y={y} width="1" height="1" fill="#f87171" />
-        <rect x={rightX + 1} y={y + 1} width="1" height="1" fill="#f87171" />
-        <rect x={rightX + 1} y={y} width="1" height="1" fill="#ef4444" />
-        <rect x={rightX} y={y + 1} width="1" height="1" fill="#ef4444" />
-      </>
-    );
-  }
-  if (mood === "warn") {
-    return (
-      <>
-        <rect x={leftX} y={y} width="2" height="2" fill="#fbbf24" />
-        <rect x={rightX} y={y} width="2" height="2" fill="#fbbf24" />
-      </>
-    );
-  }
-  return (
-    <>
-      <rect x={leftX} y={y} width="2" height="2" fill={happyColor} />
-      <rect x={rightX} y={y} width="2" height="2" fill={happyColor} />
-    </>
-  );
-}
-
-function MoodOverlay({ mood }: { mood: MascotMood }) {
-  if (mood === "warn") {
-    // Pixel sweat drop
-    return (
-      <g className="mascot-fx">
-        <rect x="14" y="1" width="1" height="1" fill="#38bdf8" />
-        <rect x="13" y="2" width="2" height="2" fill="#38bdf8" />
-        <rect x="14" y="2" width="1" height="1" fill="#e0f2fe" />
-      </g>
-    );
-  }
-  if (mood === "critical") {
-    // Pixel red alert '!'
-    return (
-      <g className="mascot-fx">
-        <rect x="14" y="0" width="2" height="3" fill="#ef4444" />
-        <rect x="14" y="4" width="2" height="1" fill="#fca5a5" />
-      </g>
-    );
-  }
-  if (mood === "sleep") {
-    // Tiny pixel 'z'
-    return (
-      <g className="mascot-fx">
-        <rect x="12" y="1" width="3" height="1" fill="#94a3b8" />
-        <rect x="13" y="2" width="1" height="1" fill="#94a3b8" />
-        <rect x="12" y="3" width="3" height="1" fill="#94a3b8" />
-      </g>
-    );
-  }
-  return null;
-}
-
+// Every assistant shares a 20 × 20 grid. Paths use integer cells so the
+// expression still reads when the app is collapsed to a single row.
+const colors: Record<string, [string, string, string]> = {
+  claude: ["#ff9474", "#cc594c", "#ffd9b3"],
+  codex: ["#70dbb7", "#389e91", "#dcfff2"],
+  antigravity: ["#77bcff", "#4c74c0", "#e2faff"],
+  gemini: ["#c1a0fc", "#8b69cb", "#ffe6ad"],
+  grok: ["#545772", "#36354b", "#85829d"],
+  copilot: ["#efb357", "#c78343", "#ffe8b3"],
+  room: ["#ffcd83", "#df8858", "#fff4d9"],
+};
 export function PixelMascot({
-  providerId,
+  providerId: id,
   mood = "happy",
-  size = 24,
+  size = 28,
   className = "",
-}: PixelMascotProps) {
-  const renderSprite = () => {
-    switch (providerId) {
-      case "claude":
-        // Terracotta-orange Clawd pixel critter
-        return (
-          <>
-            <rect x="3" y="3" width="10" height="8" fill="#d97757" />
-            <rect x="4" y="2" width="8" height="1" fill="#e89276" />
-            <rect x="4" y="3" width="8" height="1" fill="#f0a88e" />
-            {/* Side little claws */}
-            <rect x="1" y="5" width="2" height="3" fill="#d97757" />
-            <rect x="13" y="5" width="2" height="3" fill="#d97757" />
-            {/* Lower shading */}
-            <rect x="3" y="10" width="10" height="1" fill="#b85b3f" />
-            {/* 4 cute pixel legs */}
-            <rect x="3" y="11" width="2" height="3" fill="#b85b3f" />
-            <rect x="6" y="11" width="1" height="3" fill="#b85b3f" />
-            <rect x="9" y="11" width="1" height="3" fill="#b85b3f" />
-            <rect x="11" y="11" width="2" height="3" fill="#b85b3f" />
-            <EyePair mood={mood} y={6} leftX={5} rightX={9} happyColor="#181210" />
-          </>
-        );
-
-      case "codex":
-        // Emerald pixel robot with antenna & dark glowing screen
-        return (
-          <>
-            {/* Antenna */}
-            <rect x="7" y="1" width="2" height="1" fill="#6ee7b7" />
-            <rect x="7" y="2" width="2" height="1" fill="#059669" />
-            {/* Head */}
-            <rect x="2" y="3" width="12" height="9" fill="#10b981" />
-            <rect x="3" y="3" width="10" height="1" fill="#34d399" />
-            <rect x="1" y="6" width="1" height="3" fill="#059669" />
-            <rect x="14" y="6" width="1" height="3" fill="#059669" />
-            {/* Screen faceplate */}
-            <rect x="4" y="5" width="8" height="5" fill="#06281e" />
-            {/* Feet */}
-            <rect x="4" y="12" width="3" height="2" fill="#059669" />
-            <rect x="9" y="12" width="3" height="2" fill="#059669" />
-            <EyePair mood={mood} y={6} leftX={5} rightX={9} happyColor="#6ee7b7" />
-          </>
-        );
-
-      case "antigravity":
-        // TEAM KANG:IN royal-blue floating hover droid
-        return (
-          <>
-            {/* Rounded dome */}
-            <rect x="5" y="1" width="6" height="1" fill="#93c5fd" />
-            <rect x="3" y="2" width="10" height="8" fill="#3182f6" />
-            <rect x="4" y="2" width="8" height="1" fill="#60a5fa" />
-            {/* Side fins */}
-            <rect x="2" y="5" width="1" height="4" fill="#1d4ed8" />
-            <rect x="13" y="5" width="1" height="4" fill="#1d4ed8" />
-            {/* Astronaut visor */}
-            <rect x="4" y="4" width="8" height="4" fill="#0b1324" />
-            {/* Hover base */}
-            <rect x="5" y="10" width="6" height="1" fill="#1d4ed8" />
-            {/* Floating anti-gravity thrusters */}
-            <rect x="5" y="12" width="2" height="1" fill="#60a5fa" />
-            <rect x="9" y="12" width="2" height="1" fill="#60a5fa" />
-            <rect x="7" y="13" width="2" height="2" fill="#bae6fd" />
-            <EyePair mood={mood} y={5} leftX={5} rightX={9} happyColor="#38bdf8" />
-          </>
-        );
-
-      case "gemini":
-        // Crisp 4-point pixel star sprite
-        return (
-          <>
-            {/* Star spires */}
-            <rect x="7" y="1" width="2" height="14" fill="#60a5fa" />
-            <rect x="1" y="7" width="14" height="2" fill="#60a5fa" />
-            {/* Mid diamond */}
-            <rect x="6" y="2" width="4" height="12" fill="#60a5fa" />
-            <rect x="2" y="6" width="12" height="4" fill="#60a5fa" />
-            <rect x="5" y="4" width="6" height="8" fill="#93c5fd" />
-            <rect x="4" y="5" width="8" height="6" fill="#93c5fd" />
-            {/* Top-left sparkle highlight */}
-            <rect x="6" y="4" width="2" height="1" fill="#e0f2fe" />
-            {/* Cute rosy cheeks */}
-            {mood === "happy" && (
-              <>
-                <rect x="4" y="8" width="1" height="1" fill="#f472b6" />
-                <rect x="11" y="8" width="1" height="1" fill="#f472b6" />
-              </>
-            )}
-            <EyePair mood={mood} y={6} leftX={5} rightX={9} happyColor="#0f172a" />
-          </>
-        );
-
-      case "grok":
-        // Sleek silver-graphite visor bot with twin antennae
-        return (
-          <>
-            {/* Twin antennae */}
-            <rect x="4" y="1" width="1" height="1" fill="#fb923c" />
-            <rect x="11" y="1" width="1" height="1" fill="#fb923c" />
-            <rect x="4" y="2" width="1" height="2" fill="#94a3b8" />
-            <rect x="11" y="2" width="1" height="2" fill="#94a3b8" />
-            {/* Chassis */}
-            <rect x="2" y="4" width="12" height="8" fill="#cbd5e1" />
-            <rect x="3" y="4" width="10" height="1" fill="#f8fafc" />
-            <rect x="2" y="11" width="12" height="1" fill="#64748b" />
-            {/* Wide dark visor */}
-            <rect x="3" y="6" width="10" height="4" fill="#0b0f17" />
-            {/* Feet */}
-            <rect x="4" y="12" width="2" height="2" fill="#64748b" />
-            <rect x="10" y="12" width="2" height="2" fill="#64748b" />
-            <EyePair mood={mood} y={7} leftX={5} rightX={9} happyColor="#fb923c" />
-          </>
-        );
-
-      case "copilot":
-        // Cyan aviator goggle bot
-        return (
-          <>
-            {/* Helmet dome */}
-            <rect x="4" y="2" width="8" height="10" fill="#06b6d4" />
-            <rect x="3" y="4" width="10" height="7" fill="#06b6d4" />
-            <rect x="5" y="2" width="6" height="1" fill="#67e8f9" />
-            {/* Ear flaps */}
-            <rect x="2" y="7" width="1" height="4" fill="#0891b2" />
-            <rect x="13" y="7" width="1" height="4" fill="#0891b2" />
-            {/* Pilot goggles band + lenses */}
-            <rect x="2" y="4" width="12" height="4" fill="#0f172a" />
-            <rect x="3" y="5" width="4" height="2" fill="#0e7490" />
-            <rect x="9" y="5" width="4" height="2" fill="#0e7490" />
-            {/* Smile/mouth */}
-            <rect x="6" y="10" width="4" height="1" fill="#083344" />
-            {/* Base */}
-            <rect x="4" y="12" width="3" height="2" fill="#0e7490" />
-            <rect x="9" y="12" width="3" height="2" fill="#0e7490" />
-            <EyePair mood={mood} y={5} leftX={4} rightX={10} happyColor="#e0f2fe" />
-          </>
-        );
-
-      default:
-        // TEAM KANG:IN default pixel bot badge (used in header)
-        return (
-          <>
-            <rect x="7" y="1" width="2" height="2" fill="#60a5fa" />
-            <rect x="3" y="3" width="10" height="9" fill="#3182f6" />
-            <rect x="4" y="5" width="8" height="5" fill="#0f172a" />
-            <rect x="5" y="12" width="2" height="2" fill="#1d4ed8" />
-            <rect x="9" y="12" width="2" height="2" fill="#1d4ed8" />
-            <EyePair mood={mood} y={6} leftX={5} rightX={9} happyColor="#4ade80" />
-          </>
-        );
-    }
-  };
-
+  working,
+}: Props) {
+  const [base, shade, shine] = colors[id] ?? colors.room;
+  const ink = "#312d49";
+  const cat = id === "grok" || id === "gemini" || id === "room";
+  const bot = id === "codex";
+  const dog = id === "copilot";
+  const bird = id === "antigravity";
+  const crab = id === "claude";
+  const eyes = bot ? "#80ffcb" : id === "grok" ? "#fff3ca" : ink;
   return (
     <svg
+      viewBox="0 0 20 20"
       width={size}
       height={size}
-      viewBox="0 0 16 16"
       shapeRendering="crispEdges"
-      className={`pixel-mascot mood-${mood} ${className}`}
+      className={"sprite " + className + (working ? " busy" : "")}
       aria-hidden="true"
+      fill={ink}
     >
-      {renderSprite()}
-      <MoodOverlay mood={mood} />
+      {cat && (
+        <>
+          <path d="M3 7V2h3v1h1v1h1v2h4V4h1V3h1V2h3v5Z" />
+          <path fill={base} d="M4 7V3h2v1h1v3Zm9 0V4h1V3h2v4Z" />
+          <path fill="#ff9c9c" d="M5 4h1v1h1v2H5Zm10 0h-1v1h-1v2h2Z" />
+        </>
+      )}
+      {bot && (
+        <>
+          <path d="M8 1h4v3h-1v2H9V4H8Z" />
+          <path fill="#ffc653" d="M9 2h2v1H9Z" />
+          <path d="M0 8h20v5H0Z" />
+          <path fill={shade} d="M1 9h18v3H1Z" />
+        </>
+      )}
+      {bird && (
+        <>
+          <path d="M6 2h3v1h2V2h3v2h-1v2H7V4H6Z" />
+          <path fill={shine} d="M7 3h2v1h3V3h1v1h-1v2H8V4H7Z" />
+        </>
+      )}
+      {crab && (
+        <>
+          <path d="M0 7h2v1h2v6H1v-1H0Zm20 0h-2v1h-2v6h3v-1h1Z" />
+          <path fill={base} d="M1 9h2v4H2v-1H1Zm18 0h-2v4h1v-1h1Z" />
+          <path d="M5 3h3v2H5Zm7 0h3v2h-3Z" />
+        </>
+      )}
+      {dog && (
+        <>
+          <path d="M2 4h5v9H4v2H1v-1H0V7h1V5h1Zm16 0h-5v9h3v2h3v-1h1V7h-1V5h-1Z" />
+          <path
+            fill="#a76247"
+            d="M2 6h3v7H4v1H2v-1H1V8h1Zm16 0h-3v7h1v1h2v-1h1V8h-1Z"
+          />
+        </>
+      )}
+      <path d="M5 4h10v1h2v1h1v1h1v7h-1v1h-1v1h-2v2h-1v1h-3v-1H9v1H6v-1H5v-2H3v-1H2v-1H1V7h1V6h1V5h2Z" />
+      <path
+        fill={shade}
+        d="M5 5h10v1h2v1h1v7h-2v1h-2v3h-2v-1H8v1H6v-3H4v-1H2V7h1V6h2Z"
+      />
+      <path fill={base} d="M5 5h10v1h2v1h1v5h-1v1h-2v1H5v-1H3v-1H2V7h1V6h2Z" />
+      <path fill={shine} d="M5 6h4v1H5ZM4 7h1v1H4Z" />
+      {cat && (
+        <>
+          <path fill={base} d="M4 5h2v2H4Zm10 0h2v2h-2Z" />
+          <path fill={shade} d="M9 5h2v2H9ZM7 5h1v1H7Zm5 0h1v1h-1Z" />
+          <path
+            fill={id === "gemini" ? "#7e62ac" : "#e56554"}
+            d="M6 15h8v1H6ZM6 16h2v1H6Z"
+          />
+          <path fill="#ffe685" d="M9 15h2v2H9Z" />
+        </>
+      )}
+      {bot && (
+        <>
+          <path d="M5 7h10v1h1v5H4V8h1Z" />
+          <path fill="#505570" d="M5 8h3v1H5Z" />
+          <path fill={shine} d="M7 15h6v1H7Z" />
+        </>
+      )}
+      {dog && (
+        <>
+          <path d="M3 8h6v1h2V8h6v4h-1v1h-5v-3H9v3H4v-1H3Z" />
+          <path fill="#bdf5fc" d="M4 9h4v3H4Zm8 0h4v3h-4Z" />
+        </>
+      )}
+      {bird && <path fill={shine} d="M4 9h4v1h4V9h4v4h-2v1H6v-1H4Z" />}
+      <g className={mood === "happy" ? "blink-lids" : "static-lids"}>
+        <g fill={eyes} className={mood === "happy" ? "eyes" : undefined}>
+          {mood === "cheer" ? (
+            <path d="M5 10h1V9h1v1h1v1H7v-1H6v1H5Zm7 0h1V9h1v1h1v1h-1v-1h-1v1h-1Z" />
+          ) : mood === "sleep" ? (
+            <path d="M5 11h3v1H5Zm7 0h3v1h-3Z" />
+          ) : mood === "critical" ? (
+            <path d="M5 9h1v1h1V9h1v1H7v1h1v1H7v-1H6v1H5v-1h1v-1H5Zm7 0h1v1h1V9h1v1h-1v1h1v1h-1v-1h-1v1h-1v-1h1v-1h-1Z" />
+          ) : (
+            <path d="M6 9h2v3H6Zm6 0h2v3h-2Z" />
+          )}
+        </g>
+        {mood === "happy" && (
+          <path
+            fill={bot || id === "grok" ? "#fff" : "#f9f6ff"}
+            d="M6 9h1v1H6Zm6 0h1v1h-1Z"
+          />
+        )}
+      </g>
+      {!dog && (
+        <path
+          fill={bot ? "#77c5d1" : "#ff9391"}
+          d="M4 12h2v1H4Zm10 0h2v1h-2Z"
+        />
+      )}
+      {mood === "cheer" ? (
+        <g>
+          <path fill={eyes} d="M8 11h4v2H9v-1H8Z" />
+          <path fill="#ff8589" d="M9 12h2v1H9ZM4 12h2v1H4Zm10 0h2v1h-2Z" />
+        </g>
+      ) : bird ? (
+        <path fill="#fa9b42" d="M8 11h4v1h-1v1H9v-1H8Z" />
+      ) : (
+        <path
+          fill={eyes}
+          d={
+            mood === "warn" || mood === "critical"
+              ? "M9 12h2v1H9Z"
+              : "M9 11h2v1H9Z"
+          }
+        />
+      )}
+      {id === "room" && (
+        <>
+          <path d="M9 6V4H7V1h3v1h1V1h4v3h-2v1h-2v1Z" />
+          <path fill="#66d29c" d="M8 2h2v1H8Zm3 0h3v1h-2v1h-1Z" />
+        </>
+      )}
+      {id === "gemini" && (
+        <path fill="#fff5a9" d="M10 4h1v1h1v1h-1v1h-1V6H9V5h1Z" />
+      )}
+      {mood === "warn" && (
+        <g>
+          <path fill="#458ed4" d="M17 1h1v2h1v3h-3V3h1Z" />
+          <path fill="#b6eeff" d="M17 3h1v2h-1Z" />
+        </g>
+      )}
+      {mood === "critical" && (
+        <path fill="#e64540" d="M17 0h2v4h-2Zm0 5h2v2h-2Z" />
+      )}
+      {mood === "sleep" && (
+        <path fill="#8784ba" d="M16 0h4v1h-1v1h-1v1h2v1h-4V3h1V2h1V1h-2Z" />
+      )}
     </svg>
   );
 }

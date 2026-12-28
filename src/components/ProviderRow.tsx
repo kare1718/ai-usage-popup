@@ -1,393 +1,374 @@
+import { nickname, stateFor } from "../utils/office";
 import { useState } from "react";
 import {
-  AlertTriangle,
+  AlertCircle,
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   RefreshCw,
   Terminal,
 } from "lucide-react";
-import type { ProviderActivity, ProviderUsage } from "../types";
-import { launchCliSetup } from "../api/tauri";
-import { type MascotMood, PixelMascot } from "./PixelMascot";
+import type { AppSettings, ProviderUsage, ProviderActivity } from "../types";
+import { isTauriRuntime, launchCliSetup } from "../api/tauri";
+import { Avatar } from "./Brand";
 import {
+  currentLimit,
   formatResetCountdown,
   formatTokens,
   formatUsd,
-  getProviderAccent,
-  getThresholdTone,
+  formatRelativeTime,
 } from "../utils/format";
+import {
+  modeName,
+  pctLabel,
+  percent,
+  resetTime,
+  statusLabel,
+  tone,
+  windowKey,
+} from "../utils/quota";
+import { getCliQuickGuide } from "../utils/cli";
 
-interface ProviderRowProps {
-  provider: ProviderUsage;
-  activity?: ProviderActivity;
-  warnThreshold: number;
-  criticalThreshold: number;
-  displayMode: "used" | "remaining";
-  showMascots: boolean;
-  expanded: boolean;
-  onToggleExpand: () => void;
-  onRefreshToken?: (providerId: string) => void;
-  refreshingToken?: boolean;
-  nowMs: number;
-}
-
-interface CliQuickGuide {
-  step: string;
-  command: string;
-}
-
-function getCliQuickGuide(providerId: string, status: ProviderUsage["status"]): CliQuickGuide {
-  switch (providerId) {
-    case "claude":
-      return status === "expired"
-        ? { step: "토큰 재로그인 (PowerShell)", command: "claude" }
-        : { step: "설치 후 claude 실행 → /login", command: "irm https://claude.ai/install.ps1 | iex" };
-    case "codex":
-      return { step: "설치 후 브라우저 로그인", command: "npm i -g @openai/codex && codex login" };
-    case "antigravity":
-      return {
-        step: "Antigravity CLI 설치 후 agy 실행 → Google 로그인",
-        command: "irm https://antigravity.google/cli/install.ps1 | iex",
-      };
-    case "gemini":
-      return {
-        step: "Gemini CLI 설치 후 로그인 (개인 AI Pro는 위 Antigravity 사용)",
-        command: "npm i -g @google/gemini-cli && gemini",
-      };
-    case "grok":
-      return status === "expired"
-        ? { step: "Grok 토큰 재로그인", command: "grok login" }
-        : {
-            step: "Grok Build CLI 설치 후 grok login",
-            command: "irm https://x.ai/cli/install.ps1 | iex",
-          };
-    case "copilot":
-      return { step: "GitHub CLI 로그인 (또는 VS Code Copilot 로그인)", command: "gh auth login" };
-    default:
-      return { step: "로컬 CLI 로그인", command: "" };
+export function Connect({
+  id,
+  expired = false,
+}: {
+  id: string;
+  expired?: boolean;
+}) {
+  const [msg, setMsg] = useState("");
+  const { step, command } = getCliQuickGuide(
+    id,
+    expired ? "expired" : "not_configured",
+  );
+  const [busy, setBusy] = useState(false);
+  async function action(run: boolean) {
+    setBusy(true);
+    try {
+      if (run) {
+        if (!isTauriRuntime()) {
+          setMsg("데스크톱 앱에서 연결할 수 있습니다.");
+          return;
+        }
+        await launchCliSetup(id);
+        setMsg("연결을 마치면 사용량을 새로고침하세요.");
+      } else {
+        await navigator.clipboard.writeText(command);
+        setMsg("명령어를 복사했습니다.");
+      }
+    } catch (e) {
+      setMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
   }
-}
-
-function statusBadgeLabel(status: ProviderUsage["status"], source: string): string {
-  switch (status) {
-    case "ok":
-      return source;
-    case "local_only":
-      return source || "로컬";
-    case "expired":
-      return "토큰 만료";
-    case "rate_limited":
-      return "일시 제한";
-    case "not_configured":
-      return source || "대기 중";
-    default:
-      return "오류";
-  }
+  if (!command) return null;
+  return (
+    <div className="connection">
+      <div>{step}</div>
+      <code>{command}</code>
+      <div className="inline">
+        <button
+          className="secondary"
+          disabled={busy}
+          onClick={() => void action(true)}
+        >
+          <Terminal size={13} />
+          설치·로그인 열기
+        </button>
+        <button
+          className="text-action"
+          disabled={busy}
+          onClick={() => void action(false)}
+        >
+          <Copy size={13} />
+          명령어 복사
+        </button>
+      </div>
+      {msg && <p role="status">{msg}</p>}
+    </div>
+  );
 }
 
 export function ProviderRow({
-  provider,
-  activity,
-  warnThreshold,
-  criticalThreshold,
-  displayMode,
-  showMascots,
-  expanded,
-  onToggleExpand,
-  onRefreshToken,
-  refreshingToken = false,
-  nowMs,
-}: ProviderRowProps) {
-  const [copiedCmd, setCopiedCmd] = useState(false);
-
-  const accent = getProviderAccent(provider.id);
-  const isWorking = activity?.state === "working";
-  const isWarningStatus =
-    provider.status === "expired" ||
-    provider.status === "rate_limited" ||
-    provider.status === "error";
-
-  const canRefreshToken =
-    Boolean(onRefreshToken) &&
-    ((provider.id === "claude" && provider.status === "expired") ||
-      (provider.id === "antigravity" &&
-        (provider.source === "수동 조회" || provider.source === "agy CLI")));
-
-  const actionLabel = provider.id === "claude" ? "갱신" : "조회";
-  const actionBusyLabel = provider.id === "claude" ? "갱신 중" : "조회 중";
-  const actionTitle =
-    provider.id === "claude"
-      ? "Claude CLI로 OAuth 토큰을 안전하게 갱신합니다"
-      : "공식 agy CLI로 Antigravity 한도를 조회합니다";
-
-  const highestPct =
-    provider.windows.length > 0
-      ? Math.max(...provider.windows.map((w) => w.usedPercent))
-      : null;
-
-  const mascotMood: MascotMood = (() => {
-    if (provider.status === "not_configured" && !isWorking) return "sleep";
-    if (provider.status === "expired" || provider.status === "error") return "critical";
-    if (highestPct !== null) {
-      if (highestPct >= criticalThreshold) return "critical";
-      if (highestPct >= warnThreshold) return "warn";
-    }
-    if (provider.status === "rate_limited") return "warn";
-    return "happy";
-  })();
-
-  const showTodayTokenLine =
-    provider.todayTokens > 0 ||
-    provider.todayRequests > 0 ||
-    (provider.id !== "antigravity" && provider.id !== "copilot");
-
-  const cliGuide = getCliQuickGuide(provider.id, provider.status);
-  const showCliGuideInDrawer =
-    provider.status === "not_configured" ||
-    provider.status === "expired" ||
-    provider.windows.length === 0;
-
-  async function handleCopyCommand(cmd: string) {
-    if (!cmd) return;
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopiedCmd(true);
-      window.setTimeout(() => setCopiedCmd(false), 1600);
-    } catch {
-      // Clipboard unavailable
-    }
-  }
-
+  p,
+  s,
+  live,
+  open,
+  toggle,
+  now,
+  refresh,
+  previous,
+  retrying,
+  cancel,
+  busy,
+  pin,
+  onPin,
+}: {
+  p: ProviderUsage;
+  s: AppSettings;
+  live?: ProviderActivity;
+  open: boolean;
+  toggle: () => void;
+  now: number;
+  refresh: (id: string, retryOnly?: boolean) => void;
+  previous?: ProviderUsage;
+  retrying: boolean;
+  busy: boolean;
+  cancel?: () => void;
+  pin: string | null;
+  onPin: (key: string | null) => void;
+}) {
+  const [confirmQuery, setConfirmQuery] = useState(false);
+  const windows = p.windows.filter((w) => currentLimit(w, now));
+  const waitingReset = p.windows.length > windows.length;
+  const highest = Math.max(0, ...windows.map((w) => w.usedPercent));
+  const status = tone(highest, s);
+  const state = stateFor(p, live, s.showLiveActivity, now);
+  const working = state === "work";
+  const dim = p.status === "not_configured" && !working;
+  const mood =
+    state === "sleep"
+      ? "sleep"
+      : p.status === "expired" || p.status === "error"
+        ? "critical"
+        : status === "ok"
+          ? "happy"
+          : status;
+  const refreshable =
+    (p.id === "claude" && p.status === "expired") || p.id === "antigravity";
+  const showGuide =
+    p.status === "not_configured" ||
+    p.status === "expired" ||
+    (!windows.length && p.status !== "ok" && p.status !== "loading");
+  const mode = s.displayMode;
+  const metrics = [
+    ["오늘", p.todayTokens, p.todayCostUsd],
+    ["7일", p.weekTokens, p.weekCostUsd],
+    ["30일", p.monthTokens, p.monthCostUsd],
+  ] as const;
   return (
     <section
-      className={`provider-row ${expanded ? "is-expanded" : ""} ${
-        isWorking ? "is-working-card" : ""
-      }`}
-      aria-label={provider.name}
+      className={"provider " + p.id + (open ? " open" : "")}
+      aria-label={nickname(p.id, s) + " · " + p.name}
     >
-      <div className="provider-header-wrap">
-        <button
-          type="button"
-          className="provider-header"
-          onClick={onToggleExpand}
-          aria-expanded={expanded}
-        >
-          <div className="provider-title-group">
-            {showMascots ? (
-              <PixelMascot
-                providerId={provider.id}
-                mood={mascotMood}
-                size={24}
-                className={isWorking ? "is-working" : ""}
-              />
-            ) : (
-              <span
-                className="provider-dot"
-                style={{ backgroundColor: accent }}
-                aria-hidden="true"
-              />
-            )}
-            <span className="provider-name">{provider.name}</span>
-            {provider.plan && <span className="plan-tag">{provider.plan}</span>}
-          </div>
-
-          <div className="provider-meta-right">
+      <button
+        className="provider-summary"
+        aria-expanded={open}
+        onClick={toggle}
+      >
+        <span className="provider-head">
+          <Avatar
+            id={p.id}
+            dots={s.showMascots}
+            mood={mood}
+            size={27}
+            working={working}
+          />
+          <b className="friend-name">{nickname(p.id, s)}</b>
+          <span className="provider-name">{p.name}</span>
+          {p.plan && <span className="plan">{p.plan}</span>}
+          <span className="spacer" />
+          {working && (
+            <span className="running">
+              <i />
+              작업 중
+            </span>
+          )}
+          {state === "sleep" && <span className="nap-label">한도 소진</span>}
+          {p.status !== "ok" && !working && (
+            <span className={"connection-status " + (dim ? "muted" : "")}>
+              {statusLabel[p.status]}
+            </span>
+          )}
+          <ChevronDown size={15} className="chev" />
+        </span>
+        {windows.map((w, i) => {
+          const due = formatResetCountdown(w.resetsAt, now);
+          const pct = percent(w.usedPercent, mode);
+          const current = tone(w.usedPercent, s);
+          return (
             <span
-              className={`source-chip ${isWarningStatus ? "is-warn" : ""} ${
-                provider.status === "not_configured" ? "is-muted" : ""
-              }`}
+              className={"limit " + current}
+              key={w.label + i}
+              title={
+                w.label +
+                " · " +
+                modeName(mode) +
+                " " +
+                pctLabel(w.usedPercent, mode) +
+                (due ? " · " + resetTime(w.resetsAt) + " 초기화" : "")
+              }
             >
-              {isWarningStatus && <AlertTriangle size={11} />}
-              {statusBadgeLabel(provider.status, provider.source)}
-            </span>
-            <span className="expand-chevron" aria-hidden="true">
-              {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            </span>
-          </div>
-        </button>
-
-        {canRefreshToken && (
-          <button
-            type="button"
-            className="token-refresh-btn"
-            disabled={refreshingToken}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRefreshToken?.(provider.id);
-            }}
-            title={actionTitle}
-          >
-            <RefreshCw size={11} className={refreshingToken ? "spin" : ""} />
-            {refreshingToken ? actionBusyLabel : actionLabel}
-          </button>
-        )}
-      </div>
-
-      {activity && activity.sessions.length > 0 && (
-        <div className="activity-list">
-          {activity.sessions.map((session) => {
-            const sessionWorking = session.state === "working";
-            const tooltip = `${sessionWorking ? "작업 중" : "완료"}${
-              session.project ? ` · [${session.project}]` : ""
-            } ${session.sessionName}`;
-            return (
-              <div
-                key={session.id}
-                className={`activity-strip ${sessionWorking ? "is-working" : "is-done"}`}
-                title={tooltip}
-              >
-                {sessionWorking ? (
-                  <span className="activity-pulse is-working" />
-                ) : (
-                  <Check size={11} className="activity-done-icon" />
-                )}
-                <span className="activity-badge">
-                  {sessionWorking ? "작업 중" : "완료"}
-                </span>
-                {session.project && (
-                  <span className="activity-project">{session.project}</span>
-                )}
-                <span className="activity-summary">{session.sessionName}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {provider.windows.length > 0 ? (
-        <div className="quota-list">
-          {provider.windows.map((win) => {
-            const usedPct = Math.min(100, Math.max(0, Math.round(win.usedPercent)));
-            const shownPct = displayMode === "remaining" ? 100 - usedPct : usedPct;
-            const tone = getThresholdTone(win.usedPercent, warnThreshold, criticalThreshold);
-            const countdown = formatResetCountdown(win.resetsAt, nowMs);
-            return (
-              <div className="quota-item" key={win.label}>
-                <div className="quota-labels">
-                  <span className="quota-window-name">{win.label}</span>
-                  <div className="quota-right-meta">
-                    {countdown && <span className="quota-reset">{countdown}</span>}
-                    <span className={`quota-pct tone-${tone}`}>
-                      {shownPct}%{displayMode === "remaining" ? " 남음" : ""}
-                    </span>
-                  </div>
-                </div>
-                <div
-                  className="progress-track"
-                  role="progressbar"
-                  aria-valuenow={shownPct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label={`${provider.name} ${win.label}`}
-                >
-                  <div
-                    className={`progress-fill tone-${tone}`}
-                    style={{ width: `${shownPct}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="provider-inline-summary">
-          {provider.status === "not_configured" ? (
-            <span className="muted-note">
-              {provider.detail || "로컬 CLI 로그인 후 자동 표시됩니다."} (클릭 시 연결법)
-            </span>
-          ) : (
-            <div className="local-stat-strip">
-              <span>
-                오늘 <strong>{formatTokens(provider.todayTokens)}</strong>
-                {provider.weekTokens > 0
-                  ? ` · 주간 ${formatTokens(provider.weekTokens)}`
-                  : ""}
+              <span className="label">{w.label}</span>
+              <span className="track" aria-hidden>
+                <i style={{ width: pct + "%" }} />
               </span>
-              {provider.todayCostUsd != null && provider.todayCostUsd > 0 && (
-                <span className="mono-dim">약 {formatUsd(provider.todayCostUsd)}</span>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {provider.windows.length > 0 && showTodayTokenLine && (
-        <div className="provider-subline">
-          <span>
-            오늘 {formatTokens(provider.todayTokens)} tok
-            {provider.todayRequests > 0 ? ` (${provider.todayRequests}회)` : ""}
+              <strong>{pctLabel(w.usedPercent, mode)}</strong>
+              <span className="due">{due || "시간 미제공"}</span>
+            </span>
+          );
+        })}
+        {waitingReset && (
+          <span className="no-window">
+            초기화 시각이 지났어요 · 새 한도 확인 중
           </span>
-          {provider.todayCostUsd != null && provider.todayCostUsd > 0 && (
-            <span className="mono-dim">약 {formatUsd(provider.todayCostUsd)}</span>
+        )}
+        {!windows.length && !waitingReset && (
+          <span className="no-window">
+            {p.todayTokens > 0
+              ? "오늘 " + formatTokens(p.todayTokens) + " 토큰 · 한도 미제공"
+              : dim
+                ? "연결 방법 보기"
+                : p.status === "expired"
+                  ? "다시 로그인하세요"
+                  : "한도 정보가 없습니다"}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="drawer">
+          {windows.map((w, i) => {
+            const key = windowKey(p.id, w);
+            return (
+              <div className="breakrow" key={key + i}>
+                <span>
+                  {w.label}
+                  <small>
+                    {resetTime(w.resetsAt)
+                      ? resetTime(w.resetsAt) + " 초기화"
+                      : "초기화 시각 미제공"}
+                  </small>
+                </span>
+                <button
+                  className="secondary"
+                  aria-pressed={pin === key}
+                  onClick={() => onPin(pin === key ? null : key)}
+                >
+                  {pin === key ? (
+                    <>
+                      <Check size={13} />
+                      고정 해제
+                    </>
+                  ) : (
+                    "상단에 고정"
+                  )}
+                </button>
+              </div>
+            );
+          })}
+          {metrics.some(([, n, usd]) => n > 0 || usd != null) && (
+            <>
+              <div className="stats">
+                {metrics.map(([period, n, usd]) => (
+                  <div key={period}>
+                    <small>{period}</small>
+                    <b>{formatTokens(n)}</b>
+                    <small>{usd != null ? formatUsd(usd) : "—"}</small>
+                  </div>
+                ))}
+              </div>
+              <p className="note">
+                {p.todayRequests > 0 &&
+                  "오늘 " +
+                    p.todayRequests.toLocaleString("ko-KR") +
+                    "회 요청 · "}
+                토큰 수와 API 단가 환산액입니다. 실제 청구액은 다를 수 있습니다.
+              </p>
+            </>
           )}
-        </div>
-      )}
-
-      {expanded && (
-        <div className="provider-detail-drawer">
-          {(provider.weekTokens > 0 || provider.monthTokens > 0) && (
-            <div className="detail-grid">
-              <div className="detail-cell">
-                <span className="detail-key">최근 7일 (캐시 포함)</span>
-                <span className="detail-val">
-                  {formatTokens(provider.weekTokens)}
-                  {provider.weekCostUsd != null && provider.weekCostUsd > 0
-                    ? ` · ${formatUsd(provider.weekCostUsd)}`
-                    : ""}
-                </span>
-              </div>
-              <div className="detail-cell">
-                <span className="detail-key">최근 30일 (API 환산)</span>
-                <span className="detail-val">
-                  {formatTokens(provider.monthTokens)}
-                  {provider.monthCostUsd != null && provider.monthCostUsd > 0
-                    ? ` · ${formatUsd(provider.monthCostUsd)}`
-                    : ""}
-                </span>
-              </div>
+          {live?.sessions.map((a) => (
+            <div className="activity-detail" key={a.id}>
+              <b>{a.state === "working" ? "진행" : "완료"}</b>
+              <span>{a.sessionName}</span>
             </div>
-          )}
-          {highestPct !== null && highestPct >= warnThreshold && (
-            <p className="detail-hint is-warn">
-              {highestPct >= criticalThreshold
-                ? "한도 임박 상태입니다. 리셋 시간까지 다른 조교로 전환을 권장합니다."
-                : "주의 구간에 진입했습니다."}
+          ))}
+          <p className="note">
+            {p.source} · {formatRelativeTime(p.fetchedAt, now)} 조회
+          </p>
+          {p.detail && <p className="note">{p.detail}</p>}
+          {p.status === "error" && (
+            <p className="note">
+              <AlertCircle size={13} /> 새로고침 후에도 오류가 있으면 연결
+              상태를 확인하세요.
             </p>
           )}
-          {provider.detail && <p className="detail-hint">{provider.detail}</p>}
-
-          {showCliGuideInDrawer && cliGuide.command && (
-            <div className="cli-guide-box">
-              <div className="cli-guide-label">
-                <Terminal size={11} />
-                <span>{cliGuide.step}</span>
-              </div>
-              <div className="cli-cmd-row">
-                <code className="cli-cmd-code">{cliGuide.command}</code>
-                <div className="cli-btn-group">
+          {["error", "rate_limited"].includes(p.status) &&
+            previous?.windows.some((w) => currentLimit(w, now)) && (
+              <p className="note">
+                마지막 성공 · {formatRelativeTime(previous.fetchedAt, now)}
+                <br />
+                {previous.windows
+                  .filter((w) => currentLimit(w, now))
+                  .map(
+                    (w) =>
+                      w.label +
+                      " " +
+                      pctLabel(w.usedPercent, mode) +
+                      (mode === "remaining" ? " 남음" : " 사용"),
+                  )
+                  .join(" · ")}
+              </p>
+            )}
+          {!refreshable &&
+            (waitingReset ||
+              ["error", "rate_limited", "local_only"].includes(p.status)) && (
+              <button
+                className="secondary"
+                onClick={() => refresh(p.id, true)}
+                disabled={busy}
+              >
+                <RefreshCw size={13} className={retrying ? "spin" : ""} />
+                {retrying ? "조회 중" : nickname(p.id, s) + "만 다시 조회"}
+              </button>
+            )}
+          {refreshable &&
+            (cancel ? (
+              <button className="secondary" onClick={cancel}>
+                조회 취소
+              </button>
+            ) : p.id === "claude" && confirmQuery ? (
+              <div
+                className="query-confirm"
+                role="group"
+                aria-label="로그인 갱신 확인"
+              >
+                <p>
+                  Haiku에 짧은 요청을 보내므로 사용량이 발생할 수 있어요. 로그인
+                  상태부터 확인하려면 아래 로그인 메뉴를 이용하세요.
+                </p>
+                <div className="inline">
                   <button
-                    type="button"
-                    className="cli-run-btn"
-                    onClick={() => void launchCliSetup(provider.id)}
-                    title="PowerShell을 열어 설치·로그인을 자동 실행합니다"
+                    className="secondary"
+                    onClick={() => setConfirmQuery(false)}
                   >
-                    자동 연결
+                    취소
                   </button>
                   <button
-                    type="button"
-                    className="cli-copy-btn"
-                    onClick={() => void handleCopyCommand(cliGuide.command)}
-                    title="명령어 복사"
+                    disabled={busy}
+                    className="primary"
+                    onClick={() => {
+                      setConfirmQuery(false);
+                      refresh(p.id);
+                    }}
                   >
-                    {copiedCmd ? <Check size={10} /> : <Copy size={10} />}
-                    {copiedCmd ? "복사됨" : "복사"}
+                    요청 보내기
                   </button>
                 </div>
               </div>
-            </div>
-          )}
+            ) : (
+              <button
+                className="secondary"
+                onClick={() =>
+                  p.id === "claude" ? setConfirmQuery(true) : refresh(p.id)
+                }
+                disabled={busy}
+              >
+                <RefreshCw size={13} />
+                {p.id === "claude" ? "로그인 갱신" : "agy로 한도 조회"}
+              </button>
+            ))}
+          {showGuide && <Connect id={p.id} expired={p.status === "expired"} />}
         </div>
       )}
     </section>

@@ -1,12 +1,14 @@
 {
   "name": "ai-usage-popup",
   "private": true,
-  "version": "0.4.0",
-  "description": "TEAM 강인 AI 조교들 — Always-on-top desktop HUD for Claude Code, Codex, Antigravity, Copilot, and Service API usage",
+  "version": "1.0.1",
+  "description": "강인T 조교실 — 도트 조교들과 함께 보는 AI 사용량과 작업 현황",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --experimental-strip-types --test tests/usage.test.mjs",
     "build": "tsc && vite build",
+    "test:ui": "node --experimental-strip-types tests/office.cjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -17,16 +19,17 @@
     "@tauri-apps/plugin-notification": "^2.2.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "lucide-react": "^0.475.0",
+    "lucide-react": "^1.91.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.2.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "typescript": "^5.7.3",
-    "vite": "^6.1.0"
+    "@vitejs/plugin-react": "^6.3.1",
+    "playwright": "1.61.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
   }
 }

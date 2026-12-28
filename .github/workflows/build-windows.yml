@@ -34,12 +34,24 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Test usage display
+        run: npm test
+
       - name: Typecheck & build frontend
         run: npm run build
 
+      - name: Verify version and office interactions
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $native = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($native -ne $version -or ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version")) { throw "Version mismatch" }
+          npx playwright install chromium --only-shell
+          npm run test:ui
+
       - name: Run Rust unit tests
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build signed Tauri Windows binaries
         env:
@@ -56,11 +68,11 @@ jobs:
           $ver = $pkg.version
           $tag = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME } else { "v$ver" }
 
-          Copy-Item "src-tauri/target/release/ai-usage-popup.exe" "release-assets/team-kangin-ai-assistants-portable.exe"
+          Copy-Item "src-tauri/target/release/ai-usage-popup.exe" "release-assets/kangint-office-portable.exe"
 
           $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
           if (-not $nsisExe) { throw "NSIS setup executable not found!" }
-          $targetSetupName = "team-kangin-ai-assistants-setup.exe"
+          $targetSetupName = "kangint-office-setup.exe"
           Copy-Item $nsisExe.FullName "release-assets/$targetSetupName"
 
           $nsisSig = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe.sig" | Select-Object -First 1
@@ -76,7 +88,7 @@ jobs:
             }
             $manifest = [ordered]@{
               version   = $ver
-              notes     = "TEAM 강인 AI 조교들 $tag 업데이트"
+              notes     = "강인T 조교실 $tag 업데이트"
               pub_date  = $pubDate
               platforms = [ordered]@{
                 "windows-x86_64"      = $platformEntry
@@ -95,14 +107,14 @@ jobs:
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: team-kangin-ai-assistants-windows-x64
+          name: kangint-office-windows-x64
           path: release-assets/*
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "TEAM 강인 AI 조교들 ${{ github.ref_name }}"
+          name: "강인T 조교실 ${{ github.ref_name }}"
           generate_release_notes: true
           files: release-assets/*
         env:
