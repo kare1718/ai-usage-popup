@@ -16,7 +16,6 @@ const ANTIGRAVITY_FALLBACK_WORKING_SECS: u64 = 90;
 const GEMINI_WORKING_IDLE_SECS: u64 = 120;
 const RECENT_WINDOW_SECS: u64 = 15 * 60;
 const FRESH_COMPLETION_NOTIFY_SECS: i64 = 60;
-const MAX_SESSIONS_PER_PROVIDER: usize = 3;
 const TAIL_BYTES: u64 = 36 * 1024;
 const HEAD_BYTES: usize = 24 * 1024;
 const INDEX_TAIL_BYTES: u64 = 64 * 1024;
@@ -117,15 +116,9 @@ fn sanitize_session_name(raw: &str) -> Option<String> {
         return None;
     }
 
-    let first_line = trimmed
-        .lines()
-        .map(str::trim)
-        .find(|l| {
-            !l.is_empty()
-                && !l.starts_with('<')
-                && !l.starts_with("```")
-                && !l.starts_with("---")
-        })?;
+    let first_line = trimmed.lines().map(str::trim).find(|l| {
+        !l.is_empty() && !l.starts_with('<') && !l.starts_with("```") && !l.starts_with("---")
+    })?;
     let cleaned = first_line
         .trim_start_matches('#')
         .trim()
@@ -140,7 +133,6 @@ fn sanitize_session_name(raw: &str) -> Option<String> {
 fn top_recent_files<F>(
     roots: &[PathBuf],
     max_depth: usize,
-    limit: usize,
     predicate: F,
 ) -> Vec<(PathBuf, SystemTime)>
 where
@@ -180,7 +172,6 @@ where
         }
     }
     found.sort_by(|a, b| b.1.cmp(&a.1));
-    found.truncate(limit);
     found
 }
 
@@ -199,7 +190,6 @@ fn build_provider_activity(
             .cmp(&a_work)
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
-    sessions.truncate(MAX_SESSIONS_PER_PROVIDER);
 
     let any_working = sessions.iter().any(|s| s.state == "working");
     let newest_updated = sessions
@@ -211,7 +201,9 @@ fn build_provider_activity(
 
     Some(ProviderActivity {
         provider_id: provider_id.to_string(),
-        state: if any_working {
+        state: if !any_working && sessions.iter().any(|s| s.state == "waiting") {
+            "waiting".into()
+        } else if any_working {
             "working".to_string()
         } else {
             "done".to_string()
@@ -277,7 +269,9 @@ fn is_claude_request_interrupted(v: &Value) -> bool {
     false
 }
 
-fn load_claude_sessions_index(project_dir: &Path) -> HashMap<String, (Option<String>, Option<String>, Option<String>)> {
+fn load_claude_sessions_index(
+    project_dir: &Path,
+) -> HashMap<String, (Option<String>, Option<String>, Option<String>)> {
     let mut map = HashMap::new();
     let idx_path = project_dir.join("sessions-index.json");
     let Ok(raw) = fs::read_to_string(idx_path) else {
@@ -344,7 +338,11 @@ pub fn parse_claude_session(
             }
         }
         if slug.is_none() {
-            if let Some(s) = v.get("slug").and_then(Value::as_str).and_then(sanitize_session_name) {
+            if let Some(s) = v
+                .get("slug")
+                .and_then(Value::as_str)
+                .and_then(sanitize_session_name)
+            {
                 slug = Some(s);
             }
         }
@@ -400,7 +398,11 @@ pub fn parse_claude_session(
             }
         }
         if slug.is_none() {
-            if let Some(s) = v.get("slug").and_then(Value::as_str).and_then(sanitize_session_name) {
+            if let Some(s) = v
+                .get("slug")
+                .and_then(Value::as_str)
+                .and_then(sanitize_session_name)
+            {
                 slug = Some(s);
             }
         }
@@ -453,7 +455,9 @@ pub fn parse_claude_session(
                 });
             } else if typ == "assistant" {
                 let msg = v.get("message");
-                let stop_reason = msg.and_then(|m| m.get("stop_reason")).and_then(Value::as_str);
+                let stop_reason = msg
+                    .and_then(|m| m.get("stop_reason"))
+                    .and_then(Value::as_str);
                 let has_tool_use = msg
                     .and_then(|m| m.get("content"))
                     .and_then(Value::as_array)
@@ -470,7 +474,7 @@ pub fn parse_claude_session(
             } else if typ == "user" {
                 if is_claude_request_interrupted(&v) {
                     info.turn_done = Some(true);
-                    info.completion_token = line_marker;
+                    info.completion_token = None;
                 } else if v.get("isMeta").and_then(Value::as_bool) != Some(true) {
                     info.turn_done = Some(false);
                 }
@@ -497,7 +501,7 @@ pub fn parse_claude_session(
     info
 }
 
-fn detect_claude_activity() -> Option<ProviderActivity> {
+fn detect_claude_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActivity> {
     let mut roots = Vec::new();
     if let Ok(custom) = std::env::var("CLAUDE_CONFIG_DIR") {
         let trimmed = custom.trim();
@@ -510,7 +514,7 @@ fn detect_claude_activity() -> Option<ProviderActivity> {
         roots.push(home.join(".config").join("claude").join("projects"));
     }
 
-    let candidates = top_recent_files(&roots, 3, MAX_SESSIONS_PER_PROVIDER * 2, |p| {
+    let candidates = top_recent_files(&roots, 3, |p| {
         if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             return false;
         }
@@ -523,8 +527,10 @@ fn detect_claude_activity() -> Option<ProviderActivity> {
             .any(|c| c.as_os_str().to_str() == Some("subagents"))
     });
 
-    let mut index_cache: HashMap<PathBuf, HashMap<String, (Option<String>, Option<String>, Option<String>)>> =
-        HashMap::new();
+    let mut index_cache: HashMap<
+        PathBuf,
+        HashMap<String, (Option<String>, Option<String>, Option<String>)>,
+    > = HashMap::new();
     let mut sessions = Vec::new();
 
     for (path, modified) in candidates {
@@ -559,15 +565,12 @@ fn detect_claude_activity() -> Option<ProviderActivity> {
             .or_else(|| parsed.project.clone())
             .unwrap_or_else(|| "Claude 세션".to_string());
 
-        let completion_token = if !is_working {
-            Some(
-                parsed
-                    .completion_token
-                    .unwrap_or_else(|| updated_at.clone()),
-            )
-        } else {
-            None
-        };
+        batch.collect("claude", &sid, &session_name, &parsed.project, &tail, &head);
+        // Silence is not success. Only a marked, completed turn may celebrate.
+        let completion_token = parsed.completion_token;
+        if !is_working && completion_token.is_none() {
+            continue;
+        }
 
         sessions.push(SessionActivity {
             id: format!("claude:{sid}"),
@@ -639,8 +642,7 @@ fn extract_codex_user_prompt(v: &Value) -> Option<String> {
         {
             return sanitize_session_name(msg);
         }
-    } else if typ == "response_item"
-        && payload.get("role").and_then(Value::as_str) == Some("user")
+    } else if typ == "response_item" && payload.get("role").and_then(Value::as_str) == Some("user")
     {
         if let Some(arr) = payload.get("content").and_then(Value::as_array) {
             for item in arr {
@@ -686,10 +688,13 @@ pub fn parse_codex_session(
                     .and_then(Value::as_str)
                     .and_then(path_basename);
             }
-            if payload
-                .get("parent_thread_id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
+            if crate::desk::noninteractive(payload)
+                || payload.pointer("/source/subagent").is_some()
+                || payload.get("source").and_then(Value::as_str) == Some("subagent")
+                || payload
+                    .get("parent_thread_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
             {
                 info.is_subagent = true;
             }
@@ -725,7 +730,14 @@ pub fn parse_codex_session(
             .map(ToString::to_string);
 
         if typ == "event_msg" {
-            if matches!(ptype, "task_complete" | "turn_complete" | "turn_aborted") {
+            if matches!(
+                ptype,
+                "turn_aborted" | "task_aborted" | "turn_failed" | "task_failed"
+            ) {
+                info.turn_done = Some(true);
+                break;
+            }
+            if matches!(ptype, "task_complete" | "turn_complete") {
                 info.turn_done = Some(true);
                 info.completion_token = marker.or_else(|| {
                     payload
@@ -757,7 +769,54 @@ pub fn parse_codex_session(
     info
 }
 
-fn detect_codex_activity() -> Option<ProviderActivity> {
+// Only tag an outstanding, explicit request from the current turn.
+fn awaiting_reply(tail: &str) -> bool {
+    if !tail.contains("request_user_input") {
+        return false;
+    }
+    let mut pending = None;
+    for line in tail.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let p = &v["payload"];
+        match p["type"].as_str().unwrap_or_default() {
+            "task_started" | "user_message" | "task_complete" | "turn_complete"
+            | "turn_aborted" | "turn_failed" | "task_failed" => pending = None,
+            "function_call"
+                if p["name"].as_str().is_some_and(|n| {
+                    n.ends_with("request_user_input") || n.ends_with("request_user_input_async")
+                }) =>
+            {
+                pending = Some((
+                    p["call_id"].as_str().unwrap_or_default().to_owned(),
+                    p["name"].as_str().unwrap_or_default().ends_with("_async"),
+                ));
+            }
+            "function_call_output"
+                if pending
+                    .as_ref()
+                    .is_some_and(|(id, is_async)| !is_async && p["call_id"] == id.as_str()) =>
+            {
+                pending = None
+            }
+            "message" if p["role"] == "user" => pending = None,
+            _ => {}
+        }
+    }
+    pending.is_some()
+}
+#[test]
+fn reply_wait_ends_when_answered() {
+    let q =
+        r#"{"payload":{"type":"function_call","name":"request_user_input_async","call_id":"a"}}"#;
+    assert!(awaiting_reply(q));
+    assert!(!awaiting_reply(&format!(
+        "{}\n{}",
+        q, r#"{"payload":{"type":"user_message"}}"#
+    )));
+}
+fn detect_codex_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActivity> {
     let mut codex_roots = Vec::new();
     if let Ok(custom) = std::env::var("CODEX_HOME") {
         let trimmed = custom.trim();
@@ -778,7 +837,9 @@ fn detect_codex_activity() -> Option<ProviderActivity> {
         }
     }
 
-    let candidates = top_recent_files(&session_roots, 5, MAX_SESSIONS_PER_PROVIDER * 2, |p| {
+    session_roots.sort();
+    session_roots.dedup();
+    let candidates = top_recent_files(&session_roots, 5, |p| {
         p.extension().and_then(|e| e.to_str()) == Some("jsonl")
             && p.file_name()
                 .and_then(|n| n.to_str())
@@ -789,41 +850,60 @@ fn detect_codex_activity() -> Option<ProviderActivity> {
     for (path, modified) in candidates {
         let elapsed = elapsed_secs(modified);
         let updated_at = to_rfc3339(modified);
-        let head = read_file_head(&path, HEAD_BYTES).unwrap_or_default();
-        let tail = read_file_tail(&path, TAIL_BYTES).unwrap_or_default();
-        let parsed = parse_codex_session(&head, &tail, &index_titles);
+        // The desktop app may put long project instructions in the first JSONL row.
+        let mut head = read_file_head(&path, HEAD_BYTES).unwrap_or_default();
+        if !head.contains('\n') && head.len() >= HEAD_BYTES {
+            head = read_file_head(&path, 256 * 1024).unwrap_or(head);
+        }
+        let mut tail = read_file_tail(&path, TAIL_BYTES).unwrap_or_default();
+        let mut parsed = parse_codex_session(&head, &tail, &index_titles);
+        if parsed.turn_done.is_none() && elapsed <= WORKING_IDLE_SECS {
+            if let Some(more) = read_file_tail(&path, 256 * 1024) {
+                tail = more;
+                parsed = parse_codex_session(&head, &tail, &index_titles);
+            }
+        }
         if parsed.is_subagent {
             continue;
         }
 
-        let sid = parsed.session_id.unwrap_or_else(|| {
-            path.file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("codex")
-                .to_string()
-        });
+        let sid = parsed
+            .session_id
+            .or_else(|| {
+                let stem = path.file_stem()?.to_str()?;
+                let id = stem.get(stem.len().checked_sub(36)?..)?;
+                looks_like_hash(id).then(|| id.to_string())
+            })
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("codex")
+                    .to_string()
+            });
         let is_working = match parsed.turn_done {
             Some(true) => false,
             Some(false) => elapsed <= WORKING_IDLE_SECS,
             None => elapsed <= 60,
         };
-        let session_name = parsed
-            .session_name
+        let session_name = index_titles
+            .get(&sid)
+            .cloned()
+            .or(parsed.session_name)
             .or_else(|| parsed.project.clone())
             .unwrap_or_else(|| "Codex 세션".to_string());
-        let completion_token = if !is_working {
-            Some(
-                parsed
-                    .completion_token
-                    .unwrap_or_else(|| updated_at.clone()),
-            )
-        } else {
-            None
-        };
+        let waiting = parsed.turn_done != Some(true) && awaiting_reply(&tail);
+        batch.collect("codex", &sid, &session_name, &parsed.project, &tail, &head);
+        // Silence is not success. Only a marked, completed turn may celebrate.
+        let completion_token = parsed.completion_token;
+        if !is_working && !waiting && completion_token.is_none() {
+            continue;
+        }
 
         sessions.push(SessionActivity {
             id: format!("codex:{sid}"),
-            state: if is_working {
+            state: if waiting {
+                "waiting".into()
+            } else if is_working {
                 "working".to_string()
             } else {
                 "done".to_string()
@@ -959,7 +1039,6 @@ fn detect_antigravity_activity() -> Option<ProviderActivity> {
     }
 
     conv_dirs.sort_by(|a, b| b.1.cmp(&a.1));
-    conv_dirs.truncate(MAX_SESSIONS_PER_PROVIDER);
 
     let mut sessions = Vec::new();
     for (dir, modified) in conv_dirs {
@@ -1010,11 +1089,10 @@ fn detect_antigravity_activity() -> Option<ProviderActivity> {
             None => elapsed <= ANTIGRAVITY_FALLBACK_WORKING_SECS,
         };
 
-        let completion_token = if !is_working {
-            Some(updated_at.clone())
-        } else {
-            None
-        };
+        if !is_working && task_done != Some(true) {
+            continue;
+        }
+        let completion_token = (!is_working).then(|| updated_at.clone());
 
         sessions.push(SessionActivity {
             id: format!("antigravity:{conv_id}"),
@@ -1078,17 +1156,19 @@ pub fn parse_gemini_chat_session(raw: &str) -> (Option<String>, Option<String>, 
     let turn_done = msgs.and_then(|arr| arr.last()).map(|last| {
         let typ = last.get("type").and_then(Value::as_str).unwrap_or("");
         if typ == "gemini" || typ == "model" {
-            let has_running_tool = last
-                .get("toolCalls")
-                .and_then(Value::as_array)
-                .is_some_and(|calls| {
-                    calls.iter().any(|c| {
-                        matches!(
-                            c.get("status").and_then(Value::as_str),
-                            Some("executing" | "scheduled" | "validating" | "awaiting_approval")
-                        )
-                    })
-                });
+            let has_running_tool =
+                last.get("toolCalls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| {
+                        calls.iter().any(|c| {
+                            matches!(
+                                c.get("status").and_then(Value::as_str),
+                                Some(
+                                    "executing" | "scheduled" | "validating" | "awaiting_approval"
+                                )
+                            )
+                        })
+                    });
             !has_running_tool
         } else {
             false
@@ -1101,7 +1181,7 @@ pub fn parse_gemini_chat_session(raw: &str) -> (Option<String>, Option<String>, 
 fn detect_gemini_activity() -> Option<ProviderActivity> {
     let home = home_dir()?;
     let tmp_root = home.join(".gemini").join("tmp");
-    let candidates = top_recent_files(&[tmp_root], 4, MAX_SESSIONS_PER_PROVIDER, |p| {
+    let candidates = top_recent_files(&[tmp_root], 4, |p| {
         p.extension().and_then(|e| e.to_str()) == Some("json")
             && p.parent()
                 .and_then(|d| d.file_name())
@@ -1137,11 +1217,10 @@ fn detect_gemini_activity() -> Option<ProviderActivity> {
         let session_name = name
             .or_else(|| project.clone())
             .unwrap_or_else(|| "Gemini 세션".to_string());
-        let completion_token = if !is_working {
-            Some(updated_at.clone())
-        } else {
-            None
-        };
+        if !is_working && turn_done != Some(true) {
+            continue;
+        }
+        let completion_token = (!is_working).then(|| updated_at.clone());
 
         sessions.push(SessionActivity {
             id: format!("gemini:{sid}"),
@@ -1225,7 +1304,10 @@ pub fn parse_grok_session(
         if upd.is_empty() {
             continue;
         }
-        if upd == "turn_completed" || upd == "turn_aborted" {
+        if matches!(upd, "turn_aborted" | "turn_failed") {
+            turn_done = Some(true);
+            break;
+        } else if upd == "turn_completed" {
             turn_done = Some(true);
             completion_token = v
                 .get("timestamp")
@@ -1259,7 +1341,7 @@ fn detect_grok_activity() -> Option<ProviderActivity> {
         roots.push(home.join(".grok").join("sessions"));
     }
 
-    let candidates = top_recent_files(&roots, 4, MAX_SESSIONS_PER_PROVIDER, |p| {
+    let candidates = top_recent_files(&roots, 4, |p| {
         p.file_name().and_then(|n| n.to_str()) == Some("updates.jsonl")
     });
 
@@ -1276,26 +1358,27 @@ fn detect_grok_activity() -> Option<ProviderActivity> {
             .unwrap_or("grok")
             .to_string();
 
-        let project = session_dir
-            .parent()
-            .and_then(|group_dir| {
-                if let Ok(raw_cwd) = fs::read_to_string(group_dir.join(".cwd")) {
-                    if let Some(name) = path_basename(&raw_cwd) {
-                        return Some(name);
-                    }
+        let project = session_dir.parent().and_then(|group_dir| {
+            if let Ok(raw_cwd) = fs::read_to_string(group_dir.join(".cwd")) {
+                if let Some(name) = path_basename(&raw_cwd) {
+                    return Some(name);
                 }
-                group_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|s| s.replace("%2F", "/").replace("%5C", "\\").replace("%3A", ":"))
-                    .and_then(|decoded| path_basename(&decoded))
-            });
+            }
+            group_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| {
+                    s.replace("%2F", "/")
+                        .replace("%5C", "\\")
+                        .replace("%3A", ":")
+                })
+                .and_then(|decoded| path_basename(&decoded))
+        });
 
         let summary_json = fs::read_to_string(session_dir.join("summary.json")).ok();
         let head = read_file_head(&updates_path, HEAD_BYTES).unwrap_or_default();
         let tail = read_file_tail(&updates_path, TAIL_BYTES).unwrap_or_default();
-        let (title, turn_done, token) =
-            parse_grok_session(summary_json.as_deref(), &head, &tail);
+        let (title, turn_done, token) = parse_grok_session(summary_json.as_deref(), &head, &tail);
 
         let is_working = match turn_done {
             Some(true) => false,
@@ -1305,11 +1388,10 @@ fn detect_grok_activity() -> Option<ProviderActivity> {
         let session_name = title
             .or_else(|| project.clone())
             .unwrap_or_else(|| "Grok 세션".to_string());
-        let completion_token = if !is_working {
-            Some(token.unwrap_or_else(|| updated_at.clone()))
-        } else {
-            None
-        };
+        if !is_working && token.is_none() {
+            continue;
+        }
+        let completion_token = token;
 
         sessions.push(SessionActivity {
             id: format!("grok:{sid}"),
@@ -1328,15 +1410,28 @@ fn detect_grok_activity() -> Option<ProviderActivity> {
     build_provider_activity("grok", sessions)
 }
 
-/// Fast, purely local scan (<5ms, zero network calls) returning live/completed sessions per provider.
-pub fn scan_all_live_activities() -> HashMap<String, ProviderActivity> {
+/// Keep the complete recent list for counting and completion tracking. Only the UI
+/// limits the number of rows on the board. Never open disabled providers' logs.
+pub fn scan_all_live_activities(
+    enabled: &crate::models::EnabledProviders,
+    batch: &mut crate::desk::Batch,
+) -> HashMap<String, ProviderActivity> {
     let mut map = HashMap::new();
     for act in [
-        detect_claude_activity(),
-        detect_codex_activity(),
-        detect_antigravity_activity(),
-        detect_gemini_activity(),
-        detect_grok_activity(),
+        enabled
+            .claude
+            .then(|| detect_claude_activity(batch))
+            .flatten(),
+        enabled
+            .codex
+            .then(|| detect_codex_activity(batch))
+            .flatten(),
+        enabled
+            .antigravity
+            .then(detect_antigravity_activity)
+            .flatten(),
+        enabled.gemini.then(detect_gemini_activity).flatten(),
+        enabled.grok.then(detect_grok_activity).flatten(),
     ]
     .into_iter()
     .flatten()
@@ -1387,23 +1482,26 @@ impl ActivityTracker {
                 let prev_state = self.last_state.get(&s.id).map(String::as_str);
 
                 if s.state == "done" {
-                    let tok = s
-                        .completion_token
-                        .clone()
-                        .unwrap_or_else(|| s.updated_at.clone());
+                    let Some(tok) = s.completion_token.clone() else {
+                        self.last_state.insert(s.id.clone(), s.state.clone());
+                        continue;
+                    };
                     let already_notified =
                         self.notified_tokens.get(&s.id).map(String::as_str) == Some(tok.as_str());
 
                     let transitioned_from_working = prev_state == Some("working");
-                    let fresh_quick_finish = prev_state != Some("done")
-                        && DateTime::parse_from_rfc3339(&s.updated_at)
-                            .ok()
-                            .is_some_and(|dt| {
-                                let age = (now - dt.with_timezone(&Utc)).num_seconds();
-                                (0..=FRESH_COMPLETION_NOTIFY_SECS).contains(&age)
-                            });
-
-                    if !already_notified && (transitioned_from_working || fresh_quick_finish) {
+                    // Two turns can finish between watcher ticks. Only sources with
+                    // real turn markers can distinguish a new completion from a file touch.
+                    let explicit = matches!(act.provider_id.as_str(), "claude" | "codex" | "grok");
+                    let finished_at = DateTime::parse_from_rfc3339(&tok)
+                        .or_else(|_| DateTime::parse_from_rfc3339(&s.updated_at))
+                        .ok();
+                    let fresh = finished_at.is_some_and(|dt| {
+                        let age = (now - dt.with_timezone(&Utc)).num_seconds();
+                        (0..=FRESH_COMPLETION_NOTIFY_SECS).contains(&age)
+                    });
+                    let quick_finish = fresh && (explicit || prev_state != Some("done"));
+                    if !already_notified && (transitioned_from_working || quick_finish) {
                         self.notified_tokens.insert(s.id.clone(), tok);
                         completed.push(TaskCompletedEvent {
                             provider_id: act.provider_id.clone(),
@@ -1424,7 +1522,8 @@ impl ActivityTracker {
                 .values()
                 .flat_map(|a| a.sessions.iter().map(|s| s.id.as_str()))
                 .collect();
-            self.last_state.retain(|k, _| active_ids.contains(k.as_str()));
+            self.last_state
+                .retain(|k, _| active_ids.contains(k.as_str()));
             self.notified_tokens
                 .retain(|k, _| active_ids.contains(k.as_str()));
         }
@@ -1576,7 +1675,9 @@ mod tests {
         };
 
         // 1) Startup seed with working session -> zero notifications
-        assert!(tracker.process_snapshot(&make_snap("working", None), now).is_empty());
+        assert!(tracker
+            .process_snapshot(&make_snap("working", None), now)
+            .is_empty());
 
         // 2) Transitions to done -> fires 1 notification
         let evs = tracker.process_snapshot(&make_snap("done", Some("turn-1")), now);
@@ -1590,8 +1691,153 @@ mod tests {
             .is_empty());
 
         // 4) New turn starts and finishes -> fires 1 new notification
-        assert!(tracker.process_snapshot(&make_snap("working", None), now).is_empty());
+        assert!(tracker
+            .process_snapshot(&make_snap("working", None), now)
+            .is_empty());
         let evs2 = tracker.process_snapshot(&make_snap("done", Some("turn-2")), now);
         assert_eq!(evs2.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod office_session_tests {
+    use super::*;
+    #[test]
+    fn skip_child_agents_and_honor_the_latest_name() {
+        let index = HashMap::from([("a".to_string(), "학생 보고서".to_string())]);
+        let head = r#"{"type":"session_meta","payload":{"id":"a","source":{"subagent":{"thread_spawn":{}}}}}"#;
+        let got = parse_codex_session(head, "", &index);
+        assert!(got.is_subagent);
+        assert_eq!(got.session_name.as_deref(), Some("학생 보고서"));
+        let root = r#"{"type":"session_meta","payload":{"id":"a","source":"vscode"}}"#;
+        let work = parse_codex_session(
+            root,
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+            &index,
+        );
+        assert!(!work.is_subagent);
+        assert_eq!(work.turn_done, Some(false));
+    }
+}
+
+#[cfg(test)]
+mod reaction_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn aborted_turns_do_not_have_a_success_marker() {
+        let codex = json!({"type":"event_msg","timestamp":"2026-12-12T00:00:00Z",
+            "payload":{"type":"turn_aborted","turn_id":"a"}})
+        .to_string();
+        let c = parse_codex_session("", &codex, &HashMap::new());
+        assert_eq!(c.turn_done, Some(true));
+        assert_eq!(c.completion_token, None);
+        let claude = json!({"type":"user","timestamp":"2026-12-12T00:00:00Z",
+            "message":{"content":"[Request interrupted by user]"}})
+        .to_string();
+        let cl = parse_claude_session("", &claude, None);
+        assert_eq!(cl.completion_token, None);
+        let grok =
+            json!({"sessionUpdate":"turn_aborted","timestamp":"2026-12-12T00:00:00Z"}).to_string();
+        assert_eq!(parse_grok_session(None, "", &grok).2, None);
+    }
+
+    #[test]
+    fn celebrate_once_even_when_a_sibling_is_still_working() {
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        let job = |id: &str, status: &str, token: Option<&str>| SessionActivity {
+            id: id.into(),
+            state: status.into(),
+            updated_at: ts.clone(),
+            session_name: id.into(),
+            project: None,
+            completion_token: token.map(str::to_owned),
+        };
+        let snap = |first: SessionActivity| {
+            let act =
+                build_provider_activity("codex", vec![first, job("b", "working", None)]).unwrap();
+            HashMap::from([("codex".into(), act)])
+        };
+        let mut t = ActivityTracker::default();
+        let working = snap(job("a", "working", None));
+        assert!(t.process_snapshot(&working, now).is_empty());
+        assert!(t
+            .process_snapshot(&snap(job("a", "done", None)), now)
+            .is_empty());
+        t.process_snapshot(&working, now);
+        let done = snap(job("a", "done", Some("a-done")));
+        let events = t.process_snapshot(&done, now);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].provider_id, "codex");
+        assert_eq!(events[0].session_name, "a");
+        assert_eq!(done["codex"].state, "working");
+        assert!(t.process_snapshot(&done, now).is_empty());
+        assert!(ActivityTracker::default()
+            .process_snapshot(&done, now)
+            .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod completion_regressions {
+    use super::*;
+    fn snapshot(
+        now: DateTime<Utc>,
+        token: Option<&str>,
+        count: usize,
+    ) -> HashMap<String, ProviderActivity> {
+        let jobs = (0..count)
+            .map(|i| SessionActivity {
+                id: format!("codex:{i}"),
+                state: if i == 0 && token.is_some() {
+                    "done".into()
+                } else {
+                    "working".into()
+                },
+                updated_at: now.to_rfc3339(),
+                project: None,
+                session_name: format!("job {i}"),
+                completion_token: if i == 0 {
+                    token.map(str::to_owned)
+                } else {
+                    None
+                },
+            })
+            .collect();
+        HashMap::from([(
+            "codex".into(),
+            build_provider_activity("codex", jobs).unwrap(),
+        )])
+    }
+    #[test]
+    fn consecutive_turns_without_an_intermediate_working_tick() {
+        let mut tracker = ActivityTracker::default();
+        let now = Utc::now();
+        tracker.process_snapshot(&snapshot(now, None, 1), now);
+        for (id, want) in [("one", 1), ("one", 0), ("two", 1), ("two", 0)] {
+            assert_eq!(
+                tracker
+                    .process_snapshot(&snapshot(now, Some(id), 1), now)
+                    .len(),
+                want
+            );
+        }
+        let old = now - chrono::Duration::seconds(90);
+        assert!(tracker
+            .process_snapshot(&snapshot(old, Some("old"), 1), now)
+            .is_empty());
+    }
+    #[test]
+    fn one_finished_three_still_working() {
+        let mut tracker = ActivityTracker::default();
+        let now = Utc::now();
+        let first = snapshot(now, None, 4);
+        assert_eq!(first["codex"].sessions.len(), 4);
+        tracker.process_snapshot(&first, now);
+        let after = snapshot(now, Some("new"), 4);
+        assert_eq!(tracker.process_snapshot(&after, now).len(), 1);
+        assert_eq!(after["codex"].state, "working");
     }
 }

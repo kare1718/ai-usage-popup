@@ -1,0 +1,940 @@
+/* Character art uses a 56 × 38 grid. Only the sprites move. The nameplates,
+   task labels and numeric readouts stay in the same place throughout. */
+.motion-control {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 13px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--edge);
+}
+.motion-sample {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--room);
+  min-height: 61px;
+}
+.motion-sample .seat-art {
+  height: 52px;
+  width: 76px;
+}
+.motion-control label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.motion-control small {
+  grid-column: 1/-1;
+}
+.motion-control select {
+  width: 100%;
+}
+.seat-art .leaf {
+  opacity: 0;
+}
+.seat-art .character,
+.seat-art .pad,
+.seat-art .headset {
+  transform-box: fill-box;
+  transform-origin: 50% 90%;
+}
+.seat-art .blink-lids {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.seat-art .blanket {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+}
+.seat-art .typing-bubble {
+  pointer-events: none;
+}
+.seat:nth-child(2n) {
+  --phase: -0.36s;
+}
+.seat:nth-child(3n) {
+  --phase: -0.87s;
+}
+.seat:nth-child(5n) {
+  --phase: -1.22s;
+}
+/* Change only the working assistant's hands and terminal, not the rest of the room. */
+.seat-art {
+  --typing: 0.7s;
+  --lines: 1.5s;
+  --cursor: 1s;
+}
+.seat[data-pace="quick"] .seat-art {
+  --typing: 0.44s;
+  --lines: 1s;
+  --cursor: 0.7s;
+}
+.seat[data-pace="rush"] .seat-art {
+  --typing: 0.32s;
+  --lines: 0.72s;
+  --cursor: 0.54s;
+}
+[data-sprites="on"] {
+  .busy {
+    animation: mini-tap 1s steps(1, end) infinite;
+  }
+  .seat-art .blink-lids {
+    animation: blink-eyes 4s steps(1, end) var(--phase, 0s) infinite;
+  }
+  .seat-art .steam {
+    animation: steam 2s steps(1, end) var(--phase, 0s) infinite;
+  }
+  .act-typing .character {
+    animation: lean 2s steps(1, end) var(--phase, 0s) infinite;
+  }
+  .act-typing .paw {
+    animation: keystroke var(--typing) steps(1, end) infinite;
+  }
+  .act-typing .paw-1 {
+    animation-delay: calc(-0.5 * var(--typing));
+  }
+  .act-typing .console-log {
+    animation: display-lines var(--lines) steps(5, end) infinite;
+  }
+  .act-typing .code-cursor {
+    animation: console-input var(--cursor) steps(3, end) infinite;
+  }
+  .act-typing .typing-dot {
+    animation: typing-bubble 1.2s steps(1, end) var(--phase, 0s) infinite;
+  }
+  .act-typing .dot-1 {
+    animation-delay: calc(var(--phase, 0s) + 0.2s);
+  }
+  .act-typing .dot-2 {
+    animation-delay: calc(var(--phase, 0s) + 0.4s);
+  }
+  .act-typing .typing-bubble {
+    animation: float-sign 2s steps(1, end) var(--phase, 0s) infinite;
+  }
+  .act-reading .character {
+    animation: read 3s steps(1, end) infinite;
+  }
+  .act-reading .leaf-1 {
+    animation: leaf1 3s steps(1, end) infinite;
+  }
+  .act-reading .leaf-2 {
+    animation: leaf2 3s steps(1, end) infinite;
+  }
+  .act-reading .leaf-3 {
+    animation: leaf3 3s steps(1, end) infinite;
+  }
+  .act-reading .leaf-4 {
+    animation: leaf4 3s steps(1, end) infinite;
+  }
+  .act-reading .turn-hand {
+    animation: turn 3s steps(1, end) infinite;
+  }
+  .act-playing .pad {
+    animation: gamepad 1.2s steps(1, end) infinite;
+  }
+  .act-playing .character {
+    animation: gamers 2s steps(1, end) infinite;
+  }
+  .act-playing .thumb {
+    animation: game-button 0.6s steps(1, end) infinite;
+  }
+  .act-playing .thumb-right {
+    animation-delay: -0.3s;
+  }
+  .act-playing .heart {
+    animation: reward 2s steps(1, end) infinite;
+  }
+  .act-music .character,
+  .act-music .headset {
+    animation: music-beat 1.2s steps(1, end) infinite;
+  }
+  .act-music .beat-note,
+  .act-music .music-note {
+    animation: notes 1.5s steps(1, end) infinite;
+  }
+  .act-music .beat-note {
+    animation-delay: -0.7s;
+  }
+  .act-sleeping .character {
+    animation: breathe 3s steps(1, end) infinite;
+  }
+  .act-sleeping .blanket {
+    animation: cover 3s steps(1, end) infinite;
+  }
+  .act-sleeping .zzz {
+    animation: snore 3s steps(1, end) infinite;
+  }
+  .act-tea .sip {
+    animation: drink 4s steps(1, end) var(--phase, 0s) infinite;
+  }
+  .act-tea .character {
+    animation: tea-break 4s steps(1, end) var(--phase, 0s) infinite;
+  }
+}
+@keyframes mini-tap {
+  0%,
+  55%,
+  85% {
+    transform: translateY(0);
+  }
+  38%,
+  74% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes blink-eyes {
+  0%,
+  78%,
+  86%,
+  100% {
+    transform: scaleY(1);
+  }
+  81%,
+  84% {
+    transform: scaleY(0.22);
+  }
+}
+@keyframes steam {
+  0% {
+    opacity: 0.55;
+    transform: translate(0, 2px);
+  }
+  25% {
+    opacity: 0.94;
+    transform: translate(-1px, 0);
+  }
+  50% {
+    opacity: 0.8;
+    transform: translate(1px, -2px);
+  }
+  75% {
+    opacity: 0.38;
+    transform: translate(0, -4px);
+  }
+}
+@keyframes lean {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  10%,
+  30% {
+    transform: translate(-1px, 1px);
+  }
+  20% {
+    transform: translate(-1px, 0);
+  }
+  40% {
+    transform: translate(-2px, 0);
+  }
+  50%,
+  60% {
+    transform: translate(-3px, -1px) rotate(-4deg);
+  }
+  70% {
+    transform: translate(-2px, 0);
+  }
+  80% {
+    transform: translate(0, 2px);
+  }
+  90% {
+    transform: translate(1px, 0);
+  }
+}
+@keyframes keystroke {
+  0%,
+  100% {
+    transform: translate(0, -2px);
+  }
+  14% {
+    transform: translate(-1px, 0);
+  }
+  28%,
+  42% {
+    transform: translate(-1px, 2px);
+  }
+  56% {
+    transform: translate(0, 0);
+  }
+  70% {
+    transform: translate(1px, -2px);
+  }
+  84% {
+    transform: translate(0, -3px);
+  }
+}
+@keyframes display-lines {
+  to {
+    transform: translateY(-10px);
+  }
+}
+@keyframes console-input {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(6px);
+  }
+}
+@keyframes typing-bubble {
+  0%,
+  50%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.57;
+  }
+  16%,
+  33% {
+    transform: translateY(-1px);
+    opacity: 1;
+  }
+}
+@keyframes float-sign {
+  0%,
+  85% {
+    transform: translateY(0);
+  }
+  25%,
+  70% {
+    transform: translateY(-1px);
+  }
+  45% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes read {
+  0%,
+  100% {
+    transform: translate(-2px, 0);
+  }
+  13% {
+    transform: translate(-1px, 1px);
+  }
+  24% {
+    transform: translate(1px, 1px);
+  }
+  36% {
+    transform: translate(2px, 0);
+  }
+  48%,
+  60% {
+    transform: translate(2px, 2px);
+  }
+  67% {
+    transform: translate(1px, -1px);
+  }
+  76% {
+    transform: translate(-1px, -1px);
+  }
+  86% {
+    transform: translate(-2px, 1px);
+  }
+}
+@keyframes leaf1 {
+  0%,
+  66%,
+  100% {
+    opacity: 0;
+  }
+  59% {
+    opacity: 1;
+  }
+}
+@keyframes leaf2 {
+  0%,
+  73%,
+  100% {
+    opacity: 0;
+  }
+  66% {
+    opacity: 1;
+  }
+}
+@keyframes leaf3 {
+  0%,
+  80%,
+  100% {
+    opacity: 0;
+  }
+  73% {
+    opacity: 1;
+  }
+}
+@keyframes leaf4 {
+  0%,
+  87%,
+  100% {
+    opacity: 0;
+  }
+  80% {
+    opacity: 1;
+  }
+}
+@keyframes turn {
+  0%,
+  47%,
+  100% {
+    transform: translate(0, 0);
+  }
+  53% {
+    transform: translate(0, -2px);
+  }
+  60% {
+    transform: translate(-2px, -4px);
+  }
+  67% {
+    transform: translate(-7px, -5px);
+  }
+  73% {
+    transform: translate(-12px, -5px);
+  }
+  80% {
+    transform: translate(-15px, -3px);
+  }
+  86% {
+    transform: translate(-14px, 1px);
+  }
+  90% {
+    transform: translate(-8px, 2px);
+  }
+  95% {
+    transform: translate(-3px, 1px);
+  }
+}
+@keyframes gamepad {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  16% {
+    transform: translate(-1px, -1px) rotate(-7deg);
+  }
+  33% {
+    transform: translate(0, 1px);
+  }
+  50% {
+    transform: translate(2px, -1px) rotate(7deg);
+  }
+  66% {
+    transform: translate(1px, 0);
+  }
+  83% {
+    transform: translate(0, -2px);
+  }
+}
+@keyframes game-button {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  33% {
+    transform: translateX(2px);
+  }
+  65% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes gamers {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  15%,
+  35% {
+    transform: translate(-2px, 1px);
+  }
+  25% {
+    transform: translate(-1px, 2px);
+  }
+  45% {
+    transform: translate(1px, -1px);
+  }
+  55%,
+  68% {
+    transform: translate(2px, -2px);
+  }
+  75% {
+    transform: translate(1px, 1px);
+  }
+  90% {
+    transform: translate(0, 0);
+  }
+}
+@keyframes reward {
+  0%,
+  35%,
+  95%,
+  100% {
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+    transform: translate(-1px, 3px);
+  }
+  55% {
+    transform: translate(2px, 0);
+  }
+  68% {
+    transform: translate(3px, -3px);
+  }
+  80% {
+    transform: translate(2px, -5px);
+    opacity: 0.65;
+  }
+}
+@keyframes music-beat {
+  0%,
+  100% {
+    transform: translate(-2px, 0) rotate(-5deg);
+  }
+  16% {
+    transform: translate(-1px, 2px) rotate(-3deg);
+  }
+  33% {
+    transform: translate(1px, 0);
+  }
+  50% {
+    transform: translate(2px, -1px) rotate(5deg);
+  }
+  66% {
+    transform: translate(1px, 2px) rotate(3deg);
+  }
+  83% {
+    transform: translate(-1px, 0);
+  }
+}
+@keyframes notes {
+  0% {
+    transform: translate(0, 4px);
+    opacity: 0.5;
+  }
+  20% {
+    transform: translate(1px, 2px);
+    opacity: 1;
+  }
+  40% {
+    transform: translate(2px, 0);
+  }
+  60% {
+    transform: translate(1px, -2px);
+  }
+  80% {
+    transform: translate(-1px, -4px);
+    opacity: 0.45;
+  }
+}
+@keyframes breathe {
+  0%,
+  100% {
+    transform: translateY(1px);
+  }
+  20%,
+  80% {
+    transform: translateY(0);
+  }
+  33%,
+  66% {
+    transform: translateY(-1px);
+  }
+  47% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes cover {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  20%,
+  80% {
+    transform: scaleY(1.12);
+  }
+  33%,
+  66% {
+    transform: scaleY(1.24);
+  }
+  47% {
+    transform: scaleY(1.36);
+  }
+}
+@keyframes snore {
+  0%,
+  100% {
+    transform: translate(-4px, 7px);
+    opacity: 0.4;
+  }
+  19% {
+    transform: translate(-3px, 5px);
+    opacity: 0.68;
+  }
+  33% {
+    transform: translate(-2px, 3px);
+    opacity: 0.9;
+  }
+  50% {
+    transform: translate(0, 1px);
+    opacity: 1;
+  }
+  70% {
+    transform: translate(1px, -1px);
+  }
+  88% {
+    transform: translate(2px, -3px);
+    opacity: 0.44;
+  }
+}
+@keyframes drink {
+  0%,
+  20%,
+  85%,
+  100% {
+    transform: translate(0, 0);
+  }
+  25%,
+  80% {
+    transform: translate(-2px, -1px);
+  }
+  30%,
+  75% {
+    transform: translate(-4px, -3px);
+  }
+  35%,
+  70% {
+    transform: translate(-7px, -5px);
+  }
+  40%,
+  65% {
+    transform: translate(-9px, -6px);
+  }
+  45%,
+  60% {
+    transform: translate(-10px, -7px);
+  }
+  52% {
+    transform: translate(-10px, -8px);
+  }
+}
+@keyframes tea-break {
+  0%,
+  18%,
+  90%,
+  100% {
+    transform: translate(0, 0);
+  }
+  24%,
+  80% {
+    transform: translate(1px, 1px);
+  }
+  30%,
+  70% {
+    transform: translate(2px, 2px);
+  }
+  40%,
+  65% {
+    transform: translate(2px, 1px);
+  }
+  50% {
+    transform: translate(1px, -1px);
+  }
+}
+/* Extra hands are drawn as pixel smears rather than shaking the whole seat. */
+.rapid-typing {
+  display: none;
+}
+[data-sprites="on"] .seat[data-pace="quick"] .act-typing,
+[data-sprites="on"] .seat[data-pace="rush"] .act-typing {
+  --typing: 0.205s;
+  --lines: 0.82s;
+  --cursor: 0.52s;
+  --sweep: 0.205s;
+  --smear: 0.78;
+  --glove: 0.78;
+}
+[data-sprites="on"] .seat[data-pace="rush"] .act-typing {
+  --typing: 0.14s;
+  --lines: 0.58s;
+  --cursor: 0.39s;
+  --sweep: 0.14s;
+  --smear: 1;
+  --glove: 0.51;
+}
+[data-sprites="on"] .seat:is([data-pace="quick"], [data-pace="rush"]) {
+  .rapid-typing {
+    display: block;
+    opacity: var(--smear);
+  }
+  .act-typing .paw {
+    opacity: var(--glove);
+    animation-name: rapid-key;
+  }
+  .act-typing .flurry {
+    animation: sweep var(--sweep) steps(1, end) infinite;
+    transform-origin: 0 0;
+  }
+  .act-typing .impact {
+    animation: strike var(--sweep) steps(1, end) infinite;
+  }
+  .act-typing .right-stroke,
+  .act-typing .right-hit {
+    animation-delay: calc(-0.5 * var(--sweep));
+  }
+}
+@keyframes rapid-key {
+  0%,
+  100% {
+    transform: translate(-1px, -3px);
+  }
+  20% {
+    transform: translate(1px, 0);
+  }
+  40% {
+    transform: translate(2px, 2px);
+  }
+  60% {
+    transform: translate(0, 1px);
+  }
+  80% {
+    transform: translate(-2px, -2px);
+  }
+}
+@keyframes sweep {
+  0%,
+  100% {
+    transform: translate(2px, -2px) scale(0.75, 0.62);
+    opacity: 0.58;
+  }
+  25% {
+    transform: translate(0, -1px) scale(0.94, 0.92);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translate(-1px, 1px) scale(1, 0.77);
+    opacity: 0.82;
+  }
+  75% {
+    transform: translate(1px, 0) scale(0.7, 0.7);
+    opacity: 0.5;
+  }
+}
+@keyframes strike {
+  0%,
+  100% {
+    transform: translate(-1px, 0);
+    opacity: 0.16;
+  }
+  33% {
+    transform: translate(0, 0);
+    opacity: 0.85;
+  }
+  66% {
+    transform: translate(2px, -1px);
+    opacity: 0.45;
+  }
+}
+.drag .try-cheer {
+  pointer-events: auto;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--jade);
+  background: var(--mist);
+  border-radius: 5px;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+.seat.is-cheer {
+  z-index: 2;
+  background: radial-gradient(ellipse at 50% 46%, #fff7adad, transparent 72%);
+}
+.seat.is-cheer .plate {
+  background: #fff2a5;
+  color: #55374c;
+  border-color: #8c5455;
+}
+.seat.is-cheer .plate span {
+  color: #75442a;
+}
+.seat.is-cheer:before {
+  display: none;
+}
+.hooray {
+  box-sizing: border-box;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 2;
+  color: #3a2840;
+  background: #fffef2;
+  white-space: nowrap;
+  font-weight: 800;
+  font-size: 11.5px;
+  line-height: 14px;
+  letter-spacing: -0.035em;
+  padding: 1px 7px;
+  border: 1.5px solid #493750;
+  border-radius: 6px;
+  box-shadow: 0 1px 0 #503b52;
+  pointer-events: none;
+  transform-origin: 50% 100%;
+}
+.hooray::after {
+  content: "";
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  translate: -50% 0;
+  rotate: 45deg;
+  background: #fffef2;
+  border-bottom: 1.5px solid #493750;
+  border-right: 1.5px solid #493750;
+}
+.seat-art .raised-hand {
+  transform:rotate(13deg);
+  transform-origin: 0 0;
+}
+[data-sprites="on"] .is-cheer {
+  .hooray {
+    animation: yay-message 3.8s steps(1, end) both;
+  }
+  .victory-jump {
+    animation: yay-jump 3.8s steps(1, end) both;
+  }
+  .raised-hand {
+    animation: hands-up 3.8s steps(1, end) both;
+  }
+  .cheer-spark {
+    animation: yay-sparks 1.15s steps(1, end) 3 both;
+  }
+  .burst-1 {
+    animation-delay: 0.16s;
+  }
+  .burst-2 {
+    animation-delay: 0.32s;
+  }
+}
+@keyframes yay-message {
+  0% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  5% {
+    opacity: 1;
+    transform: scale(0.88);
+  }
+  8% {
+    transform: scale(1.08);
+  }
+  12%,
+  91% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  96% {
+    opacity: 0.8;
+    transform: scale(0.93);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+}
+@keyframes hands-up {
+  0%,
+  100% {
+    transform: rotate(100deg);
+  }
+  3%,
+  98% {
+    transform: rotate(62deg);
+  }
+  6%,
+  96% {
+    transform: rotate(45deg);
+  }
+  9%,
+  23%,
+  42%,
+  61%,
+  80% {
+    transform: rotate(13deg);
+  }
+  16%,
+  31%,
+  50%,
+  70%,
+  92% {
+    transform: rotate(30deg);
+  }
+}
+@keyframes yay-jump {
+  0%,
+  100% {
+    transform: translateY(2px);
+  }
+  4%,
+  19%,
+  38%,
+  59%,
+  78%,
+  94% {
+    transform: translateY(0);
+  }
+  8%,
+  26%,
+  46%,
+  66%,
+  85% {
+    transform: translateY(-2px);
+  }
+  12%,
+  30%,
+  50%,
+  70%,
+  89% {
+    transform: translateY(-1px);
+  }
+  16%,
+  34%,
+  54%,
+  74%,
+  96% {
+    transform: translateY(1px);
+  }
+}
+@keyframes yay-sparks {
+  0%,
+  100% {
+    transform: translateY(4px);
+    opacity: 0;
+  }
+  16% {
+    transform: translateY(2px);
+    opacity: 0.8;
+  }
+  36% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  57% {
+    transform: translateY(-3px);
+    opacity: 0.93;
+  }
+  77% {
+    transform: translateY(-5px);
+    opacity: 0.48;
+  }
+}
+@media (max-width: 365px) {
+  .hooray {
+    font-size: 10.5px;
+    line-height: 12px;
+  }
+  .drag .try-cheer {
+    font-size: 10px;
+    padding-inline: 2px;
+  }
+}

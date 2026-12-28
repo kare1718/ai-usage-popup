@@ -1,46 +1,165 @@
-import { useState } from "react";
-import {
-  ArrowLeft,
-  Bell,
-  Check,
-  Copy,
-  Download,
-  KeyRound,
-  PanelLeft,
-  PanelRight,
-  Terminal,
-  Trash2,
-} from "lucide-react";
-import { APP_VERSION, type AppSettings } from "../types";
+import { StationArt } from "./RoomArt";
+import { useCharacterMotion } from "../utils/motion";
+import { friends, nickname } from "../utils/office";
+import { useState, useEffect, useRef } from "react";
+import { ArrowLeft, Bell, Download, Trash2, ChevronDown } from "lucide-react";
+import { APP_VERSION, type AppSettings, type ServiceApiConfig } from "../types";
 import {
   type AvailableUpdate,
   deleteSecret,
   dockToEdge,
-  launchCliSetup,
   saveSecret,
   sendTestNotification,
+  isTauriRuntime,
 } from "../api/tauri";
-import { PixelMascot } from "./PixelMascot";
-import teamKanginLogo from "../assets/team-kangin-dark.png";
+import { providers } from "../utils/quota";
+import { Connect } from "./ProviderRow";
+import { Avatar, BRAND } from "./Brand";
 
-interface SettingsPanelProps {
+export type SettingsTab = "general" | "providers" | "alerts" | "service";
+type ToggleKey = {
+  [K in keyof AppSettings]-?: AppSettings[K] extends boolean ? K : never;
+}[keyof AppSettings];
+type SecKey = Parameters<typeof saveSecret>[0];
+interface Props {
   settings: AppSettings;
   fixedHeight: number;
+  initialTab: SettingsTab;
   availableUpdate: AvailableUpdate | null;
   isUpdating: boolean;
   updatingPct: number | null;
-  onSave: (next: AppSettings) => Promise<void>;
+  onSave: (next: AppSettings, keysChanged?: boolean) => Promise<void>;
   onSettingsChanged: (next: AppSettings) => void;
   onCheckUpdate: () => Promise<string>;
   onInstallUpdate: () => void;
   onClose: () => void;
 }
-
-type TabId = "general" | "providers" | "service";
-
+function Switch({
+  name,
+  desc,
+  checked,
+  set,
+}: {
+  name: string;
+  desc?: string;
+  checked: boolean;
+  set: (value: boolean) => void;
+}) {
+  return (
+    <label className="setting">
+      <span>
+        {name}
+        {desc && <small>{desc}</small>}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        onChange={(e) => set(e.target.checked)}
+      />
+    </label>
+  );
+}
+type Secrets = Partial<Record<SecKey, string>>;
+function Secret({
+  name,
+  kind,
+  exists,
+  update,
+  notify,
+  values,
+  change,
+  locked,
+}: {
+  name: string;
+  kind: SecKey;
+  exists: boolean;
+  update: (s: AppSettings) => void;
+  notify: (message: string) => void;
+  values: Secrets;
+  change: (kind: SecKey, value: string) => void;
+  locked: boolean;
+}) {
+  const value = values[kind] ?? "";
+  const [deleting, setDeleting] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const busy = locked || deleting;
+  async function remove() {
+    setDeleting(true);
+    try {
+      update(await deleteSecret(kind));
+      change(kind, "");
+      setConfirm(false);
+      notify("저장된 인증 정보를 삭제했습니다.");
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setDeleting(false);
+    }
+  }
+  return (
+    <div className="credential">
+      <label>
+        {name}
+        <small>{value ? "저장 대기" : exists ? "저장됨" : "미등록"}</small>
+        <input
+          type="password"
+          placeholder={
+            isTauriRuntime()
+              ? exists
+                ? "새 값으로 변경"
+                : "인증 정보 입력"
+              : "데스크톱에서만 입력 가능"
+          }
+          disabled={busy || !isTauriRuntime()}
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          onChange={(e) => change(kind, e.target.value)}
+        />
+      </label>
+      <div className="inline">
+        {confirm ? (
+          <>
+            <button className="secondary" onClick={() => setConfirm(false)}>
+              취소
+            </button>
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() => void remove()}
+            >
+              저장한 키 삭제
+            </button>
+          </>
+        ) : (
+          <>
+            {value && (
+              <button
+                type="button"
+                className="text-action"
+                disabled={busy}
+                onClick={() => change(kind, "")}
+              >
+                입력 취소
+              </button>
+            )}
+            {exists && (
+              <button className="text-action" onClick={() => setConfirm(true)}>
+                <Trash2 size={14} />
+                삭제
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 export function SettingsPanel({
   settings,
   fixedHeight,
+  initialTab,
   availableUpdate,
   isUpdating,
   updatingPct,
@@ -49,851 +168,645 @@ export function SettingsPanel({
   onCheckUpdate,
   onInstallUpdate,
   onClose,
-}: SettingsPanelProps) {
-  const [draft, setDraft] = useState<AppSettings>(settings);
-  const [tab, setTab] = useState<TabId>("general");
+}: Props) {
+  const [draft, setDraft] = useState(settings);
+  const motion = useCharacterMotion(draft.characterMotion);
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [saving, setSaving] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const [customSecretInput, setCustomSecretInput] = useState("");
-  const [anthKeyInput, setAnthKeyInput] = useState("");
-  const [oaiKeyInput, setOaiKeyInput] = useState("");
-
-  function showToast(msg: string) {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+  const [checking, setChecking] = useState(false);
+  const [discard, setDiscard] = useState(false);
+  const [msg, setMsg] = useState("");
+  const notice = useRef<number | undefined>(undefined);
+  const [values, setValues] = useState<Secrets>({});
+  const pendingKeys = (Object.keys(values) as SecKey[]).filter(
+    (key) => !!values[key]?.trim(),
+  );
+  function change(kind: SecKey, value: string) {
+    setValues((v) => ({ ...v, [kind]: value }));
+    setDiscard(false);
   }
-
-  async function handleSaveAll() {
+  const cfg = draft.serviceApiConfig;
+  const changedServer =
+    cfg.customServerUrl !== settings.serviceApiConfig.customServerUrl ||
+    cfg.customAuthHeaderName !== settings.serviceApiConfig.customAuthHeaderName;
+  const patch = (partial: Partial<AppSettings>) => {
+    setDraft((old) => ({ ...old, ...partial }));
+    setDiscard(false);
+  };
+  const config = (partial: Partial<ServiceApiConfig>) =>
+    patch({ serviceApiConfig: { ...cfg, ...partial } });
+  function toast(text: string) {
+    window.clearTimeout(notice.current);
+    setMsg(text);
+    notice.current = window.setTimeout(() => setMsg(""), 4000);
+  }
+  const dirty =
+    pendingKeys.length > 0 ||
+    JSON.stringify(draft) !== JSON.stringify(settings);
+  function back() {
+    if (saving) return;
+    if (!dirty) onClose();
+    else setDiscard((v) => !v);
+  }
+  useEffect(() => {
+    window.addEventListener("settings:back", back);
+    return () => window.removeEventListener("settings:back", back);
+  });
+  useEffect(() => () => window.clearTimeout(notice.current), []);
+  const flag = (key: ToggleKey, name: string, desc?: string) => (
+    <Switch
+      name={name}
+      desc={desc}
+      checked={draft[key]}
+      set={(v) => patch({ [key]: v })}
+    />
+  );
+  const keysUpdated = useRef(false);
+  function syncKeys(saved: AppSettings) {
+    keysUpdated.current = true;
+    const { hasCustomAuthSecret, hasAnthropicAdminKey, hasOpenaiAdminKey } =
+      saved.serviceApiConfig;
+    config({ hasCustomAuthSecret, hasAnthropicAdminKey, hasOpenaiAdminKey });
+    onSettingsChanged(saved);
+  }
+  async function save() {
+    if (
+      draft.warnThreshold < 50 ||
+      draft.warnThreshold > 95 ||
+      draft.criticalThreshold > 100 ||
+      draft.criticalThreshold < draft.warnThreshold + 5
+    ) {
+      setTab("alerts");
+      toast("주의는 50~95%, 경고는 주의보다 5%p 이상 높게 설정하세요.");
+      return;
+    }
+    if (draft.fxRate <= 100 || draft.fxRate > 10000) {
+      setTab("service");
+      toast("환율은 100원 초과 10,000원 이하로 입력하세요.");
+      return;
+    }
+    if (cfg.mode === "custom_server") {
+      try {
+        const url = new URL(cfg.customServerUrl);
+        if (
+          url.protocol !== "https:" ||
+          url.username ||
+          url.password ||
+          url.hash
+        )
+          throw Error();
+      } catch {
+        setTab("service");
+        toast("인증 정보가 없는 HTTPS 리포트 주소를 입력하세요.");
+        return;
+      }
+    }
     setSaving(true);
     try {
-      await onSave(draft);
-      showToast("설정이 저장되었습니다.");
+      for (const key of pendingKeys) {
+        if (
+          (key === "custom_server_auth" && cfg.mode !== "custom_server") ||
+          (key !== "custom_server_auth" && cfg.mode !== "provider_admin")
+        ) {
+          setTab("service");
+          toast("입력한 키의 비용 출처를 확인하세요.");
+          return;
+        }
+        const next = await saveSecret(
+          key,
+          values[key]!,
+          key === "custom_server_auth" ? cfg : undefined,
+        );
+        keysUpdated.current = true;
+        change(key, "");
+        onSettingsChanged(next);
+      }
+      await onSave(
+        {
+          ...draft,
+          windowX: settings.windowX,
+          windowY: settings.windowY,
+          dockedEdge: settings.dockedEdge,
+        },
+        pendingKeys.length > 0 || keysUpdated.current,
+      );
+      onClose();
     } catch (e) {
-      showToast(`저장 실패: ${String(e)}`);
+      toast("저장하지 못했습니다. " + String(e));
     } finally {
       setSaving(false);
     }
   }
-
-  async function handleDock(edge: "left" | "right" | "bottom_right") {
+  async function dock(edge: "left" | "right" | "bottom_right") {
     try {
-      const updated = await dockToEdge(edge);
-      setDraft((prev) => ({
-        ...prev,
-        dockedEdge: updated.dockedEdge,
-        windowX: updated.windowX,
-        windowY: updated.windowY,
-      }));
-      onSettingsChanged(updated);
-      showToast(
-        edge === "left"
-          ? "좌측 모니터 벽에 붙였습니다."
-          : edge === "right"
-            ? "우측 모니터 벽에 붙였습니다."
-            : "우측 하단 기본 위치로 이동했습니다.",
-      );
+      const next = await dockToEdge(edge);
+      onSettingsChanged(next);
+      patch({
+        dockedEdge: next.dockedEdge,
+        windowX: next.windowX,
+        windowY: next.windowY,
+      });
+      toast("창 위치를 변경했습니다.");
     } catch (e) {
-      showToast(`위치 이동 실패: ${String(e)}`);
+      toast(String(e));
     }
   }
-
-  async function handleManualUpdateCheck() {
-    setCheckingUpdate(true);
-    try {
-      const msg = await onCheckUpdate();
-      showToast(msg);
-    } catch (e) {
-      showToast(`업데이트 확인 실패: ${String(e)}`);
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }
-
-  async function handleSaveSecret(
-    keyName: "custom_server_auth" | "anthropic_admin_key" | "openai_admin_key",
-    value: string,
-    clearInput: () => void,
-  ) {
-    if (!value.trim()) return;
-    try {
-      const updated = await saveSecret(keyName, value);
-      setDraft((prev) => ({
-        ...prev,
-        serviceApiConfig: {
-          ...prev.serviceApiConfig,
-          hasCustomAuthSecret: updated.serviceApiConfig.hasCustomAuthSecret,
-          hasAnthropicAdminKey: updated.serviceApiConfig.hasAnthropicAdminKey,
-          hasOpenaiAdminKey: updated.serviceApiConfig.hasOpenaiAdminKey,
-        },
-      }));
-      onSettingsChanged(updated);
-      clearInput();
-      showToast("Windows 자격 증명 관리자에 안전하게 저장되었습니다.");
-    } catch (e) {
-      showToast(`키 저장 실패: ${String(e)}`);
-    }
-  }
-
-  async function handleDeleteSecret(
-    keyName: "custom_server_auth" | "anthropic_admin_key" | "openai_admin_key",
-  ) {
-    try {
-      const updated = await deleteSecret(keyName);
-      setDraft((prev) => ({
-        ...prev,
-        serviceApiConfig: {
-          ...prev.serviceApiConfig,
-          hasCustomAuthSecret: updated.serviceApiConfig.hasCustomAuthSecret,
-          hasAnthropicAdminKey: updated.serviceApiConfig.hasAnthropicAdminKey,
-          hasOpenaiAdminKey: updated.serviceApiConfig.hasOpenaiAdminKey,
-        },
-      }));
-      onSettingsChanged(updated);
-      showToast("저장된 키를 삭제했습니다.");
-    } catch (e) {
-      showToast(`삭제 실패: ${String(e)}`);
-    }
-  }
-
+  const secretProps = {
+    update: syncKeys,
+    notify: toast,
+    values,
+    change,
+    locked: saving,
+  };
+  const tabs = [
+    ["general", "화면"],
+    ["providers", "AI 연결"],
+    ["alerts", "알림"],
+    ["service", "API 비용"],
+  ] as const;
   return (
-    <div className="settings-panel" style={{ height: fixedHeight }}>
-      <div className="settings-topbar" data-tauri-drag-region>
-        <button type="button" className="icon-btn" onClick={onClose} title="돌아가기">
-          <ArrowLeft size={14} />
-        </button>
-        <span className="settings-heading" data-tauri-drag-region>
-          <img src={teamKanginLogo} alt="TEAM KANG:IN" className="settings-brand-logo" />
-          설정
-        </span>
+    <div className="prefs" style={{ height: fixedHeight - 2 }}>
+      <header className="topbar">
         <button
-          type="button"
-          className="save-pill-btn"
-          onClick={handleSaveAll}
+          className="tool"
+          aria-label="돌아가기"
+          onClick={back}
           disabled={saving}
         >
-          <Check size={12} />
-          {saving ? "저장 중" : "저장"}
+          <ArrowLeft size={18} />
         </button>
-      </div>
-
-      <div className="settings-update-strip">
-        <div className="settings-version-meta">
-          <span className="settings-version-tag">v{APP_VERSION}</span>
-          {availableUpdate ? (
-            <span className="settings-update-badge is-ready">
-              v{availableUpdate.version} 출시됨
-            </span>
-          ) : (
-            <span className="settings-update-badge">
-              {draft.autoUpdate ? "자동 업데이트 ON" : "수동 업데이트"}
-            </span>
-          )}
+        <div className="drag" data-tauri-drag-region>
+          <b>설정</b>
+          <small>{BRAND}</small>
         </div>
-        <div className="settings-quick-actions">
-          {availableUpdate ? (
-            <button
-              type="button"
-              className="quick-update-btn is-primary"
-              disabled={isUpdating}
-              onClick={onInstallUpdate}
-            >
-              <Download size={12} />
-              {isUpdating
-                ? updatingPct !== null
-                  ? `설치 중 ${updatingPct}%`
-                  : "다운로드 중..."
-                : "지금 설치"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="quick-update-btn"
-              disabled={checkingUpdate}
-              onClick={() => void handleManualUpdateCheck()}
-            >
-              <Download size={12} />
-              {checkingUpdate ? "확인 중..." : "업데이트 확인"}
-            </button>
-          )}
+        <button
+          className="primary"
+          disabled={saving}
+          onClick={() => void save()}
+        >
+          {saving ? "저장 중" : pendingKeys.length ? "키와 설정 저장" : "저장"}
+        </button>
+      </header>
+      <div className="updates">
+        <span>v{APP_VERSION}</span>
+        {availableUpdate ? (
           <button
-            type="button"
-            className="quick-icon-btn"
-            title="Windows 테스트 알림 보내기"
-            onClick={() => {
-              sendTestNotification()
-                .then(() => showToast("테스트 알림을 보냈습니다."))
-                .catch((e) => showToast(`알림 실패: ${String(e)}`));
+            className="text-action"
+            disabled={isUpdating}
+            onClick={onInstallUpdate}
+          >
+            <Download size={13} />
+            {isUpdating
+              ? "설치 중 " + (updatingPct == null ? "" : updatingPct + "%")
+              : "v" + availableUpdate.version + " 설치"}
+          </button>
+        ) : (
+          <button
+            className="text-action"
+            disabled={checking}
+            onClick={async () => {
+              setChecking(true);
+              try {
+                toast(await onCheckUpdate());
+              } catch (e) {
+                toast(String(e));
+              } finally {
+                setChecking(false);
+              }
             }}
           >
-            <Bell size={13} />
+            {checking ? "확인 중…" : "업데이트 확인"}
           </button>
+        )}
+      </div>
+      <nav aria-label="설정 항목">
+        {tabs.map(([id, name]) => (
+          <button
+            key={id}
+            aria-pressed={tab === id}
+            disabled={saving}
+            onClick={() => {
+              setTab(id);
+              setDiscard(false);
+            }}
+          >
+            {name}
+          </button>
+        ))}
+      </nav>
+      {discard && (
+        <div className="banner problem">
+          <span>변경한 설정을 버릴까요?</span>
+          <button onClick={() => setDiscard(false)}>취소</button>
+          <button onClick={onClose}>버리기</button>
         </div>
-      </div>
-
-      <div className="settings-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "general"}
-          className={`tab-btn ${tab === "general" ? "is-active" : ""}`}
-          onClick={() => setTab("general")}
-        >
-          일반 · 벽면
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "providers"}
-          className={`tab-btn ${tab === "providers" ? "is-active" : ""}`}
-          onClick={() => setTab("providers")}
-        >
-          AI 조교
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "service"}
-          className={`tab-btn ${tab === "service" ? "is-active" : ""}`}
-          onClick={() => setTab("service")}
-        >
-          운영 API
-        </button>
-      </div>
-
-      <div className="settings-scroll">
+      )}
+      {msg && (
+        <div className="banner" role="status">
+          <span>{msg}</span>
+        </div>
+      )}
+      <div className="content" key={tab}>
         {tab === "general" && (
-          <div className="settings-group">
-            <label className="setting-row">
-              <span>항상 위에 고정</span>
-              <input
-                type="checkbox"
-                checked={draft.alwaysOnTop}
-                onChange={(e) => setDraft({ ...draft, alwaysOnTop: e.target.checked })}
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>모니터 벽 자석 스냅</div>
-                <div className="setting-sub">화면 가장자리 근처로 드래그하면 착 붙습니다</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.snapToEdges}
-                onChange={(e) => setDraft({ ...draft, snapToEdges: e.target.checked })}
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>벽면 자동 숨김 (마우스 호버 열림)</div>
-                <div className="setting-sub">좌/우 벽에 붙인 상태에서 커서를 떼면 얇게 접힙니다</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.edgeAutoHide}
-                onChange={(e) => setDraft({ ...draft, edgeAutoHide: e.target.checked })}
-              />
-            </label>
-
-            <div className="dock-btn-row">
-              <button
-                type="button"
-                className={`dock-btn ${draft.dockedEdge === "left" ? "is-active" : ""}`}
-                onClick={() => void handleDock("left")}
-              >
-                <PanelLeft size={12} /> 좌측 벽
-              </button>
-              <button
-                type="button"
-                className={`dock-btn ${draft.dockedEdge === "right" ? "is-active" : ""}`}
-                onClick={() => void handleDock("right")}
-              >
-                <PanelRight size={12} /> 우측 벽
-              </button>
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => void handleDock("bottom_right")}
-              >
-                우측 하단
-              </button>
-            </div>
-
-            <div className="setting-label-row">
-              <span>한도 표시 방식</span>
+          <>
+            <h3>표시 방식</h3>
+            <label className="setting">
+              한도 기준
               <select
-                className="compact-select"
                 value={draft.displayMode}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    displayMode: e.target.value as "used" | "remaining",
+                  patch({
+                    displayMode: e.target.value as AppSettings["displayMode"],
                   })
                 }
               >
-                <option value="used">사용률 (42%)</option>
-                <option value="remaining">잔여량 (58% 남음)</option>
+                <option value="remaining">잔여량</option>
+                <option value="used">사용량</option>
               </select>
-            </div>
-
-            <div className="setting-label-row">
-              <span>글자 크기</span>
+            </label>
+            <label className="setting">
+              글자 크기
               <select
-                className="compact-select"
                 value={draft.fontSize}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    fontSize: e.target.value as "normal" | "large",
-                  })
+                  patch({ fontSize: e.target.value as AppSettings["fontSize"] })
                 }
               >
-                <option value="normal">보통 (기본)</option>
-                <option value="large">크게 (고해상도 추천)</option>
+                <option value="normal">보통</option>
+                <option value="large">크게</option>
               </select>
-            </div>
-
-            <label className="setting-row">
-              <div>
-                <div>도트 캐릭터 표시</div>
-                <div className="setting-sub">사용량 상태에 따라 표정이 변하는 픽셀 조교 캐릭터</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.showMascots}
-                onChange={(e) => setDraft({ ...draft, showMascots: e.target.checked })}
-              />
             </label>
-
-            <label className="setting-row">
-              <div>
-                <div>실시간 세션 목록 표시</div>
-                <div className="setting-sub">진행 중·완료된 AI 세션명을 카드에 실시간 표시</div>
-              </div>
+            <label className="setting">
+              불투명도
               <input
-                type="checkbox"
-                checked={draft.showLiveActivity}
-                onChange={(e) => setDraft({ ...draft, showLiveActivity: e.target.checked })}
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>작업 완료 알림</div>
-                <div className="setting-sub">작업 중이던 AI 세션이 완료되면 Windows 알림 표시</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.notifyTaskComplete}
-                onChange={(e) =>
-                  setDraft({ ...draft, notifyTaskComplete: e.target.checked })
-                }
-              />
-            </label>
-
-            <label className="setting-row">
-              <div>
-                <div>새 버전 자동 업데이트</div>
-                <div className="setting-sub">업데이트가 출시되면 클릭 없이 자동 설치 후 재실행</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.autoUpdate}
-                onChange={(e) => setDraft({ ...draft, autoUpdate: e.target.checked })}
-              />
-            </label>
-
-            <label className="setting-row">
-              <span>미연결 AI 자동 숨김</span>
-              <input
-                type="checkbox"
-                checked={draft.hideUnconfigured}
-                onChange={(e) =>
-                  setDraft({ ...draft, hideUnconfigured: e.target.checked })
-                }
-              />
-            </label>
-
-            <label className="setting-row">
-              <span>Windows 시작 시 자동 실행</span>
-              <input
-                type="checkbox"
-                checked={draft.autostart}
-                onChange={(e) => setDraft({ ...draft, autostart: e.target.checked })}
-              />
-            </label>
-
-            <label className="setting-row">
-              <span>임계치 도달 시 알림</span>
-              <input
-                type="checkbox"
-                checked={draft.notificationsEnabled}
-                onChange={(e) =>
-                  setDraft({ ...draft, notificationsEnabled: e.target.checked })
-                }
-              />
-            </label>
-
-            <div className="setting-stack">
-              <div className="setting-label-row">
-                <span>창 투명도</span>
-                <span className="mono-val">{Math.round(draft.opacity * 100)}%</span>
-              </div>
-              <input
+                aria-label="불투명도"
                 type="range"
-                min={65}
-                max={100}
-                step={1}
+                min="60"
+                max="100"
                 value={Math.round(draft.opacity * 100)}
-                onChange={(e) =>
-                  setDraft({ ...draft, opacity: Number(e.target.value) / 100 })
-                }
+                onChange={(e) => patch({ opacity: +e.target.value / 100 })}
               />
-            </div>
-
-            <div className="setting-label-row">
-              <span>자동 새로고침 간격</span>
-              <select
-                className="compact-select"
-                value={draft.pollIntervalSec}
-                onChange={(e) =>
-                  setDraft({ ...draft, pollIntervalSec: Number(e.target.value) })
-                }
-              >
-                <option value={120}>2분</option>
-                <option value={180}>3분 (권장)</option>
-                <option value={300}>5분</option>
-                <option value={600}>10분</option>
-              </select>
-            </div>
-
-            <div className="setting-two-col">
-              <label className="field-block">
-                <span>주의 임계치 (%)</span>
-                <input
-                  type="number"
-                  min={50}
-                  max={95}
-                  value={draft.warnThreshold}
-                  onChange={(e) =>
-                    setDraft({ ...draft, warnThreshold: Number(e.target.value) })
-                  }
-                />
-              </label>
-              <label className="field-block">
-                <span>경고 임계치 (%)</span>
-                <input
-                  type="number"
-                  min={60}
-                  max={100}
-                  value={draft.criticalThreshold}
-                  onChange={(e) =>
-                    setDraft({ ...draft, criticalThreshold: Number(e.target.value) })
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="setting-label-row">
-              <span>단축키</span>
-              <code className="kbd-chip">Ctrl+Shift+U · R · M</code>
-            </div>
-          </div>
-        )}
-
-        {tab === "providers" && (
-          <div className="settings-group">
-            {(
-              [
-                {
-                  key: "claude",
-                  name: "Claude Code",
-                  sub: "5시간 · 주간 한도 (자격 증명 관리자 & .credentials.json)",
-                },
-                {
-                  key: "codex",
-                  name: "OpenAI Codex",
-                  sub: "5시간 · 주간 한도 (.codex/auth.json & rollout)",
-                },
-                {
-                  key: "antigravity",
-                  name: "Antigravity",
-                  sub: "Gemini 5시간·주간 · Claude·GPT · Argon (로컬 서버 / agy CLI)",
-                },
-                {
-                  key: "gemini",
-                  name: "Gemini",
-                  sub: "Pro · Flash 실시간 한도 (Workspace/기업 CLI OAuth & 로컬 세션)",
-                },
-                {
-                  key: "grok",
-                  name: "Grok",
-                  sub: "SuperGrok 주간 크레딧 · 충전 잔액 (Grok Build CLI & 로컬 로그)",
-                },
-                {
-                  key: "copilot",
-                  name: "GitHub Copilot",
-                  sub: "월간 프리미엄 요청 · 채팅 한도 (apps.json / gh)",
-                },
-              ] as const
-            ).map((item) => (
-              <label className="setting-row" key={item.key}>
-                <div className="setting-provider-label">
-                  <PixelMascot providerId={item.key} mood="happy" size={20} />
-                  <div>
-                    <div>{item.name}</div>
-                    <div className="setting-sub">{item.sub}</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={draft.enabledProviders[item.key]}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      enabledProviders: {
-                        ...draft.enabledProviders,
-                        [item.key]: e.target.checked,
-                      },
-                    })
-                  }
-                />
-              </label>
-            ))}
-
-            <div className="cli-guide-card">
-              <div className="cli-guide-header">
-                <Terminal size={12} />
-                <span>CLI 자동 연결 · PowerShell 명령어</span>
-              </div>
-              {[
-                {
-                  id: "claude",
-                  name: "Claude Code",
-                  note: "설치 후 /login",
-                  cmd: "irm https://claude.ai/install.ps1 | iex",
-                },
-                {
-                  id: "codex",
-                  name: "OpenAI Codex",
-                  note: "설치 후 브라우저 로그인",
-                  cmd: "npm i -g @openai/codex && codex login",
-                },
-                {
-                  id: "antigravity",
-                  name: "Antigravity (agy)",
-                  note: "개인 Gemini 포함 · Google OAuth",
-                  cmd: "irm https://antigravity.google/cli/install.ps1 | iex",
-                },
-                {
-                  id: "gemini",
-                  name: "Gemini CLI",
-                  note: "Workspace · 기업 계정용",
-                  cmd: "npm i -g @google/gemini-cli && gemini",
-                },
-                {
-                  id: "grok",
-                  name: "Grok Build",
-                  note: "설치 후 grok login (X/SuperGrok)",
-                  cmd: "irm https://x.ai/cli/install.ps1 | iex",
-                },
-                {
-                  id: "copilot",
-                  name: "GitHub Copilot",
-                  note: "gh CLI 또는 VS Code",
-                  cmd: "gh auth login",
-                },
-              ].map((item) => (
-                <div className="cli-guide-item" key={item.id}>
-                  <div className="cli-guide-item-head">
-                    <strong>{item.name}</strong>
-                    <span>{item.note}</span>
-                  </div>
-                  <div className="cli-cmd-row">
-                    <code className="cli-cmd-code">{item.cmd}</code>
-                    <div className="cli-btn-group">
-                      <button
-                        type="button"
-                        className="cli-run-btn"
-                        onClick={() => {
-                          void launchCliSetup(item.id)
-                            .then(() =>
-                              showToast(`${item.name} 연결 터미널을 열었습니다.`),
-                            )
-                            .catch((e) => showToast(`실행 실패: ${String(e)}`));
-                        }}
-                      >
-                        자동 연결
-                      </button>
-                      <button
-                        type="button"
-                        className="cli-copy-btn"
-                        onClick={() => {
-                          void navigator.clipboard
-                            .writeText(item.cmd)
-                            .then(() => showToast(`${item.name} 명령어를 복사했습니다.`));
-                        }}
-                      >
-                        <Copy size={10} />
-                        복사
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <p className="security-note">
-              모든 CLI 토큰은 읽기 전용으로만 조회하며, 백그라운드에서 강제 재발급하지 않아
-              기존 로그인 세션이 풀리지 않습니다.
-            </p>
-          </div>
-        )}
-
-        {tab === "service" && (
-          <div className="settings-group">
-            <label className="setting-row">
-              <span>팝업에 운영 API 카드 표시</span>
-              <input
-                type="checkbox"
-                checked={draft.showServiceApi}
-                onChange={(e) =>
-                  setDraft({ ...draft, showServiceApi: e.target.checked })
-                }
-              />
+              <small>{Math.round(draft.opacity * 100)}%</small>
             </label>
-
-            <label className="field-block">
-              <span>연동 방식</span>
-              <select
-                value={draft.serviceApiConfig.mode}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    serviceApiConfig: {
-                      ...draft.serviceApiConfig,
-                      mode: e.target.value as AppSettings["serviceApiConfig"]["mode"],
-                    },
-                  })
-                }
-              >
-                <option value="none">사용 안 함</option>
-                <option value="custom_server">
-                  내 서버 리포트 연동 (/usage-report/overview)
-                </option>
-                <option value="provider_admin">
-                  Anthropic / OpenAI Admin API 직접 연동
-                </option>
-              </select>
-            </label>
-
-            {draft.serviceApiConfig.mode !== "none" && (
-              <div className="setting-two-col">
-                <label className="field-block">
-                  <span>집계 기간</span>
+            {flag(
+              "showMascots",
+              "도트 캐릭터",
+              "한도와 작업 상태에 따라 조교가 일하거나 쉬고 잠들어요.",
+            )}
+            {draft.showMascots && (
+              <div className="motion-control" data-sprites={motion}>
+                <div className="motion-sample" aria-hidden="true">
+                  <StationArt id="codex" state="work" mood="happy" />
+                </div>
+                <label>
+                  캐릭터 애니메이션
                   <select
-                    value={draft.serviceApiConfig.customServerPeriod}
+                    aria-label="캐릭터 애니메이션"
+                    value={draft.characterMotion ?? "system"}
                     onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        serviceApiConfig: {
-                          ...draft.serviceApiConfig,
-                          customServerPeriod: e.target.value as "1d" | "7d" | "30d",
-                        },
+                      patch({
+                        characterMotion: e.target
+                          .value as AppSettings["characterMotion"],
                       })
                     }
                   >
-                    <option value="1d">오늘 (24h)</option>
+                    <option value="on">항상 켜기</option>
+                    <option value="system">Windows 설정 따르기</option>
+                    <option value="off">끄기</option>
+                  </select>
+                </label>
+                <small>
+                  {draft.characterMotion === "system"
+                    ? motion === "on"
+                      ? "Windows에서 애니메이션을 허용하고 있어요."
+                      : "Windows 효과가 꺼져 있어요. ‘항상 켜기’를 선택하면 이 앱에서만 움직입니다."
+                    : motion === "on"
+                      ? "이 앱에서만 캐릭터가 움직입니다."
+                      : "캐릭터의 동작을 멈추고 상태만 표시합니다."}
+                </small>
+              </div>
+            )}
+            {flag("showLiveActivity", "작업 현황과 세션 제목 표시")}
+            <h3>창 위치</h3>
+            {flag("alwaysOnTop", "항상 위에 고정")}
+            {flag("snapToEdges", "화면 가장자리에 붙이기")}
+            {flag(
+              "edgeAutoHide",
+              "가장자리에서 자동 숨김",
+              "접힌 창에 마우스를 올리면 다시 열립니다.",
+            )}
+            <div className="docks">
+              {(
+                [
+                  ["left", "왼쪽"],
+                  ["right", "오른쪽"],
+                  ["bottom_right", "오른쪽 아래"],
+                ] as const
+              ).map(([id, name]) => (
+                <button
+                  className="secondary"
+                  key={id}
+                  onClick={() => void dock(id)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <p className="note">위치 버튼은 즉시 적용됩니다.</p>
+            <h3>실행과 업데이트</h3>
+            {flag("autostart", "Windows 시작 시 실행")}
+            {flag(
+              "autoUpdate",
+              "자동 업데이트",
+              "새 버전을 설치한 뒤 앱을 다시 시작합니다.",
+            )}
+            <label className="setting">
+              자동 새로고침
+              <select
+                value={draft.pollIntervalSec}
+                onChange={(e) => patch({ pollIntervalSec: +e.target.value })}
+              >
+                {[...new Set([120, 180, 300, 600, draft.pollIntervalSec])].map(
+                  (sec) => (
+                    <option key={sec} value={sec}>
+                      {sec % 60 ? sec + "초" : sec / 60 + "분"}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <p className="note">
+              {draft.shortcut
+                .replace("CommandOrControl", "Ctrl")
+                .split("+")
+                .join(" + ")}
+              　창 열기·숨기기
+              <br />
+              R　새로고침　 M　한 줄 보기　 Esc　닫기
+            </p>
+          </>
+        )}
+        {tab === "providers" && (
+          <>
+            {flag("hideUnconfigured", "미연결 서비스 숨기기")}
+            <h3>조교 이름과 연결</h3>
+            {providers.map(([id, name, desc]) => (
+              <div className="connect-row" key={id}>
+                <div className="inline">
+                  <Avatar id={id} dots={draft.showMascots} />
+                  <Switch
+                    name={name + " · " + nickname(id, draft)}
+                    desc={desc}
+                    checked={draft.enabledProviders[id]}
+                    set={(v) =>
+                      patch({
+                        enabledProviders: {
+                          ...draft.enabledProviders,
+                          [id]: v,
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <div className="rename-friend">
+                  <span>부를 이름</span>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    aria-label={name + " 이름"}
+                    value={draft.nicknames?.[id] ?? ""}
+                    placeholder={friends[id]}
+                    onChange={(e) =>
+                      patch({
+                        nicknames: { ...draft.nicknames, [id]: e.target.value },
+                      })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="text-action"
+                    disabled={!draft.nicknames?.[id]}
+                    onClick={() =>
+                      patch({ nicknames: { ...draft.nicknames, [id]: "" } })
+                    }
+                  >
+                    기본값
+                  </button>
+                </div>
+                <details>
+                  <summary>
+                    연결 방법 <ChevronDown size={12} />
+                  </summary>
+                  <Connect id={id} />
+                </details>
+              </div>
+            ))}
+            <p className="note">
+              설치·로그인을 열면 해당 서비스의 명령을 PowerShell에서 실행합니다.
+              연결할 서비스만 선택하세요.
+            </p>
+          </>
+        )}
+        {tab === "alerts" && (
+          <>
+            <h3>사용 한도</h3>
+            {flag(
+              "notificationsEnabled",
+              "사용량 알림",
+              "각 한도에서 지정한 사용률에 도달할 때 알립니다.",
+            )}
+            <label className="setting">
+              주의 사용률 (%)
+              <input
+                type="number"
+                min="50"
+                max="95"
+                value={draft.warnThreshold || ""}
+                onChange={(e) => patch({ warnThreshold: +e.target.value })}
+              />
+            </label>
+            <label className="setting">
+              경고 사용률 (%)
+              <input
+                type="number"
+                min="55"
+                max="100"
+                value={draft.criticalThreshold || ""}
+                onChange={(e) => patch({ criticalThreshold: +e.target.value })}
+              />
+            </label>
+            <p className="note">
+              잔여량으로 볼 때도 사용률을 기준으로 알립니다. 예를 들어 90%
+              경고는 10% 남았을 때 표시됩니다.
+            </p>
+            <h3>작업 알림</h3>
+            {flag(
+              "notifyTaskComplete",
+              "작업 완료 알림",
+              "활성화한 조교의 완료 소식을 Windows로 받습니다.",
+            )}
+            {draft.notifyTaskComplete &&
+              draft.showLiveActivity &&
+              flag(
+                "notificationTitles",
+                "알림에 작업 제목 표시",
+                "끄면 조교 이름과 완료 여부만 표시합니다.",
+              )}
+            <button
+              className="secondary"
+              onClick={async () => {
+                try {
+                  if (!isTauriRuntime()) {
+                    toast("데스크톱 앱에서만 전송합니다.");
+                    return;
+                  }
+                  await sendTestNotification();
+                  toast("테스트 알림을 보냈습니다.");
+                } catch (e) {
+                  toast(String(e));
+                }
+              }}
+            >
+              <Bell size={13} />
+              테스트 알림 보내기
+            </button>
+          </>
+        )}
+        {tab === "service" && (
+          <>
+            {flag("showServiceApi", "API 비용 탭 표시")}
+            <label className="field">
+              비용 출처
+              <select
+                disabled={saving || pendingKeys.length > 0}
+                value={cfg.mode}
+                onChange={(e) =>
+                  config({ mode: e.target.value as ServiceApiConfig["mode"] })
+                }
+              >
+                <option value="none">연결 안 함</option>
+                <option value="custom_server">자체 서버 리포트</option>
+                <option value="provider_admin">
+                  Anthropic · OpenAI 관리자 API
+                </option>
+              </select>
+            </label>
+            {cfg.mode !== "none" && (
+              <>
+                <label className="setting">
+                  집계 기간
+                  <select
+                    value={cfg.customServerPeriod}
+                    onChange={(e) =>
+                      config({
+                        customServerPeriod: e.target
+                          .value as ServiceApiConfig["customServerPeriod"],
+                      })
+                    }
+                  >
+                    <option value="1d">최근 24시간</option>
                     <option value="7d">최근 7일</option>
                     <option value="30d">최근 30일</option>
                   </select>
                 </label>
-
-                <label className="field-block">
-                  <span>환율 (원/USD)</span>
+                <label className="setting">
+                  달러당 환율 (원)
                   <input
                     type="number"
-                    min={500}
-                    max={5000}
-                    value={draft.fxRate}
-                    onChange={(e) =>
-                      setDraft({ ...draft, fxRate: Number(e.target.value) })
-                    }
+                    value={draft.fxRate || ""}
+                    onChange={(e) => patch({ fxRate: +e.target.value })}
                   />
                 </label>
-              </div>
-            )}
-
-            {draft.serviceApiConfig.mode === "custom_server" && (
-              <>
-                <label className="field-block">
-                  <span>사용량 리포트 URL</span>
-                  <input
-                    type="url"
-                    placeholder="https://your-app.example.com/api/superadmin/usage-report/overview"
-                    value={draft.serviceApiConfig.customServerUrl}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        serviceApiConfig: {
-                          ...draft.serviceApiConfig,
-                          customServerUrl: e.target.value,
-                        },
-                      })
-                    }
-                  />
-                </label>
-
-                <label className="field-block">
-                  <span>인증 헤더 이름</span>
-                  <select
-                    value={draft.serviceApiConfig.customAuthHeaderName}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        serviceApiConfig: {
-                          ...draft.serviceApiConfig,
-                          customAuthHeaderName: e.target.value,
-                        },
-                      })
-                    }
-                  >
-                    <option value="Authorization">Authorization (Bearer 토큰)</option>
-                    <option value="Cookie">Cookie (세션 쿠키)</option>
-                    <option value="X-API-Key">X-API-Key</option>
-                  </select>
-                </label>
-
-                <div className="secret-box">
-                  <div className="setting-label-row">
-                    <span className="secret-title">
-                      <KeyRound size={11} /> 서버 인증 토큰 / 쿠키
-                    </span>
-                    {draft.serviceApiConfig.hasCustomAuthSecret && (
-                      <button
-                        type="button"
-                        className="danger-mini-btn"
-                        onClick={() => handleDeleteSecret("custom_server_auth")}
+                <p className="note key-guide">
+                  {pendingKeys.length
+                    ? "위쪽 ‘키와 설정 저장’을 누르면 Windows 자격 증명 관리자에 저장합니다. 출처를 바꾸려면 입력을 취소하세요."
+                    : "키는 위쪽 저장 버튼으로 Windows 자격 증명 관리자에 보관합니다."}
+                </p>
+                {cfg.mode === "custom_server" ? (
+                  <>
+                    <label className="field">
+                      리포트 주소
+                      <input
+                        type="url"
+                        spellCheck="false"
+                        autoComplete="off"
+                        placeholder="https://…/usage-report/overview"
+                        disabled={saving || !!values.custom_server_auth}
+                        value={cfg.customServerUrl}
+                        onChange={(e) =>
+                          config({ customServerUrl: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="field">
+                      인증 헤더
+                      <select
+                        disabled={saving || !!values.custom_server_auth}
+                        value={cfg.customAuthHeaderName}
+                        onChange={(e) =>
+                          config({ customAuthHeaderName: e.target.value })
+                        }
                       >
-                        <Trash2 size={10} /> 저장됨 · 삭제
-                      </button>
-                    )}
-                  </div>
-                  <div className="secret-input-row">
-                    <input
-                      type="password"
-                      placeholder={
-                        draft.serviceApiConfig.hasCustomAuthSecret
-                          ? "새 값 입력 시 덮어쓰기"
-                          : "토큰 또는 쿠키 값"
-                      }
-                      value={customSecretInput}
-                      onChange={(e) => setCustomSecretInput(e.target.value)}
+                        {[
+                          ...new Set([
+                            "Authorization",
+                            "Cookie",
+                            "X-API-Key",
+                            cfg.customAuthHeaderName,
+                          ]),
+                        ].map((x) => (
+                          <option key={x}>{x}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {changedServer &&
+                      settings.serviceApiConfig.hasCustomAuthSecret && (
+                        <p className="note key-guide">
+                          주소 또는 헤더가 달라졌습니다. 기존 키는 전송되지
+                          않습니다.
+                        </p>
+                      )}
+                    <Secret
+                      key="server"
+                      kind="custom_server_auth"
+                      name="서버 토큰 또는 쿠키"
+                      exists={!changedServer && cfg.hasCustomAuthSecret}
+                      {...secretProps}
                     />
-                    <button
-                      type="button"
-                      className="mini-save-btn"
-                      onClick={() =>
-                        handleSaveSecret("custom_server_auth", customSecretInput, () =>
-                          setCustomSecretInput(""),
-                        )
-                      }
-                    >
-                      키 저장
-                    </button>
-                  </div>
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <Secret
+                      key="anthropic"
+                      kind="anthropic_admin_key"
+                      name="Anthropic 관리자 키"
+                      exists={cfg.hasAnthropicAdminKey}
+                      {...secretProps}
+                    />
+                    <Secret
+                      key="openai"
+                      kind="openai_admin_key"
+                      name="OpenAI 관리자 키"
+                      exists={cfg.hasOpenaiAdminKey}
+                      {...secretProps}
+                    />
+                  </>
+                )}
+                <p className="note">
+                  인증 정보는 Windows 자격 증명 관리자에 저장됩니다. 키
+                  저장·삭제는 즉시 적용됩니다.
+                </p>
               </>
             )}
-
-            {draft.serviceApiConfig.mode === "provider_admin" && (
-              <>
-                <div className="secret-box">
-                  <div className="setting-label-row">
-                    <span className="secret-title">
-                      <KeyRound size={11} /> Anthropic Admin Key
-                    </span>
-                    {draft.serviceApiConfig.hasAnthropicAdminKey && (
-                      <button
-                        type="button"
-                        className="danger-mini-btn"
-                        onClick={() => handleDeleteSecret("anthropic_admin_key")}
-                      >
-                        <Trash2 size={10} /> 저장됨 · 삭제
-                      </button>
-                    )}
-                  </div>
-                  <div className="secret-input-row">
-                    <input
-                      type="password"
-                      placeholder="sk-ant-admin-..."
-                      value={anthKeyInput}
-                      onChange={(e) => setAnthKeyInput(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="mini-save-btn"
-                      onClick={() =>
-                        handleSaveSecret("anthropic_admin_key", anthKeyInput, () =>
-                          setAnthKeyInput(""),
-                        )
-                      }
-                    >
-                      키 저장
-                    </button>
-                  </div>
-                </div>
-
-                <div className="secret-box">
-                  <div className="setting-label-row">
-                    <span className="secret-title">
-                      <KeyRound size={11} /> OpenAI Admin Key
-                    </span>
-                    {draft.serviceApiConfig.hasOpenaiAdminKey && (
-                      <button
-                        type="button"
-                        className="danger-mini-btn"
-                        onClick={() => handleDeleteSecret("openai_admin_key")}
-                      >
-                        <Trash2 size={10} /> 저장됨 · 삭제
-                      </button>
-                    )}
-                  </div>
-                  <div className="secret-input-row">
-                    <input
-                      type="password"
-                      placeholder="sk-admin-..."
-                      value={oaiKeyInput}
-                      onChange={(e) => setOaiKeyInput(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="mini-save-btn"
-                      onClick={() =>
-                        handleSaveSecret("openai_admin_key", oaiKeyInput, () =>
-                          setOaiKeyInput(""),
-                        )
-                      }
-                    >
-                      키 저장
-                    </button>
-                  </div>
-                </div>
-              </>
+            {cfg.mode === "none" && (
+              <p className="note">
+                서비스의 구독 한도와 별개로 API 호출 수, 금액과 항목별 내역을
+                표시합니다.
+              </p>
             )}
-
-            <p className="security-note">
-              입력한 키는 settings.json에 기록되지 않고 Windows 자격 증명 관리자에
-              암호화 저장됩니다.
-            </p>
-          </div>
+          </>
         )}
       </div>
-
-      {toast && <div className="settings-toast">{toast}</div>}
     </div>
   );
 }

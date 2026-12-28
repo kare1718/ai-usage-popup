@@ -1,3 +1,4 @@
+use super::cli::{Cancel, LimitedCommand};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -76,7 +77,10 @@ $out | ConvertTo-Json -Compress -Depth 4
     let Ok(output) = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .limited(
+            Duration::from_secs(8),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
     else {
         return vec![];
     };
@@ -110,8 +114,8 @@ $out | ConvertTo-Json -Compress -Depth 4
             continue;
         };
         let http_csrf = extract_flag_value(cmd, "--extension_server_csrf_token");
-        let ext_port = extract_flag_value(cmd, "--extension_server_port")
-            .and_then(|s| s.parse::<u16>().ok());
+        let ext_port =
+            extract_flag_value(cmd, "--extension_server_port").and_then(|s| s.parse::<u16>().ok());
 
         let mut ports = Vec::new();
         if let Some(arr) = item.get("ports").and_then(Value::as_array) {
@@ -181,7 +185,12 @@ fn find_agy_binary() -> Option<PathBuf> {
         }
         if let Some(home) = home_dir() {
             candidates.push(home.join(".local").join("bin").join("agy.exe"));
-            candidates.push(home.join(".gemini").join("antigravity").join("bin").join("agy.exe"));
+            candidates.push(
+                home.join(".gemini")
+                    .join("antigravity")
+                    .join("bin")
+                    .join("agy.exe"),
+            );
             candidates.push(home.join(".antigravity").join("bin").join("agy.exe"));
         }
         if let Ok(path_env) = std::env::var("PATH") {
@@ -235,7 +244,10 @@ fn is_untouched_rolling_reset(
         return false;
     };
     let expected = Utc::now() + chrono::Duration::minutes(win_min as i64);
-    (reset_dt.with_timezone(&Utc) - expected).num_seconds().abs() <= 90
+    (reset_dt.with_timezone(&Utc) - expected)
+        .num_seconds()
+        .abs()
+        <= 90
 }
 
 fn classify_bucket_label(group_hint: &str, bucket_id: &str, win_hint: &str) -> (String, u64) {
@@ -490,7 +502,11 @@ pub fn parse_agy_tsv_text(text: &str) -> Vec<QuotaWindow> {
 
         // Case A: Tab-separated 3~4 columns:
         // Group \t Limit Type \t 78% \t 2026-12-08T03:00:00Z
-        let cols: Vec<&str> = line.split('\t').map(str::trim).filter(|c| !c.is_empty()).collect();
+        let cols: Vec<&str> = line
+            .split('\t')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .collect();
         if cols.len() >= 3 {
             if let Some(remaining_pct) = parse_percent_token(cols[2]) {
                 let (label, win_min) = classify_bucket_label(cols[0], "", cols[1]);
@@ -530,7 +546,10 @@ pub fn parse_agy_tsv_text(text: &str) -> Vec<QuotaWindow> {
                 let (label, win_min) = classify_bucket_label(&current_group, line, line);
                 let resets_at = line
                     .split_whitespace()
-                    .find(|tok| DateTime::parse_from_rfc3339(tok.trim_matches(|c| c == '(' || c == ')')).is_ok())
+                    .find(|tok| {
+                        DateTime::parse_from_rfc3339(tok.trim_matches(|c| c == '(' || c == ')'))
+                            .is_ok()
+                    })
                     .map(|tok| tok.trim_matches(|c| c == '(' || c == ')').to_string());
                 let used_percent = (100.0 - remaining_pct).clamp(0.0, 100.0);
                 if !windows.iter().any(|w| w.label == label) {
@@ -549,7 +568,10 @@ pub fn parse_agy_tsv_text(text: &str) -> Vec<QuotaWindow> {
 }
 
 fn parse_percent_token(tok: &str) -> Option<f64> {
-    let cleaned = tok.trim().trim_end_matches([',', ';', ')']).trim_start_matches('(');
+    let cleaned = tok
+        .trim()
+        .trim_end_matches([',', ';', ')'])
+        .trim_start_matches('(');
     let num_str = cleaned.strip_suffix('%')?;
     let val = num_str.trim().parse::<f64>().ok()?;
     if (0.0..=100.0).contains(&val) {
@@ -559,7 +581,7 @@ fn parse_percent_token(tok: &str) -> Option<f64> {
     }
 }
 
-fn run_agy_command(bin: &PathBuf, args: &[&str]) -> Option<String> {
+fn run_agy_command(cancel: &Cancel, bin: &PathBuf, args: &[&str]) -> Option<String> {
     #[cfg(windows)]
     let output = {
         use std::os::windows::process::CommandExt;
@@ -575,14 +597,14 @@ fn run_agy_command(bin: &PathBuf, args: &[&str]) -> Option<String> {
                 .args(full_args)
                 .current_dir(std::env::temp_dir())
                 .creation_flags(CREATE_NO_WINDOW)
-                .output()
+                .limited(Duration::from_secs(12), cancel)
                 .ok()?
         } else {
             std::process::Command::new(bin)
                 .args(args)
                 .current_dir(std::env::temp_dir())
                 .creation_flags(CREATE_NO_WINDOW)
-                .output()
+                .limited(Duration::from_secs(12), cancel)
                 .ok()?
         }
     };
@@ -591,7 +613,7 @@ fn run_agy_command(bin: &PathBuf, args: &[&str]) -> Option<String> {
     let output = std::process::Command::new(bin)
         .args(args)
         .current_dir(std::env::temp_dir())
-        .output()
+        .limited(Duration::from_secs(12), cancel)
         .ok()?;
 
     if !output.status.success() {
@@ -606,7 +628,10 @@ fn run_agy_command(bin: &PathBuf, args: &[&str]) -> Option<String> {
 }
 
 /// On-demand Antigravity CLI quota query (never called in automated polling loops).
-pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, String> {
+pub async fn fetch_via_agy_cli(
+    cache: &ProviderCache,
+    cancel: Cancel,
+) -> Result<ProviderUsage, String> {
     let Some(bin) = find_agy_binary() else {
         return Err(
             "Antigravity CLI(agy)를 찾지 못했습니다. `agy` 설치 및 로그인 후 다시 시도하세요."
@@ -614,9 +639,10 @@ pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, S
         );
     };
 
+    let flag = cancel.clone();
     let windows = tokio::task::spawn_blocking(move || {
         // 1) Try native `agy usage --output-format json` (agy >= 1.5.22)
-        if let Some(out) = run_agy_command(&bin, &["usage", "--output-format", "json"]) {
+        if let Some(out) = run_agy_command(&cancel, &bin, &["usage", "--output-format", "json"]) {
             let parsed = parse_agy_cli_output(&out);
             if !parsed.is_empty() {
                 return parsed;
@@ -624,8 +650,16 @@ pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, S
         }
         // 2) Fallback: `agy -p /usage --output-format json`
         if let Some(out) = run_agy_command(
+            &cancel,
             &bin,
-            &["--output-format", "json", "--print-timeout", "30s", "-p", "/usage"],
+            &[
+                "--output-format",
+                "json",
+                "--print-timeout",
+                "30s",
+                "-p",
+                "/usage",
+            ],
         ) {
             let parsed = parse_agy_cli_output(&out);
             if !parsed.is_empty() {
@@ -633,7 +667,9 @@ pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, S
             }
         }
         // 3) Fallback: plain TSV `agy -p /usage`
-        if let Some(out) = run_agy_command(&bin, &["--print-timeout", "30s", "-p", "/usage"]) {
+        if let Some(out) =
+            run_agy_command(&cancel, &bin, &["--print-timeout", "30s", "-p", "/usage"])
+        {
             return parse_agy_cli_output(&out);
         }
         vec![]
@@ -641,6 +677,9 @@ pub async fn fetch_via_agy_cli(cache: &ProviderCache) -> Result<ProviderUsage, S
     .await
     .map_err(|e| format!("agy 실행 오류: {e}"))?;
 
+    if flag.load(Ordering::SeqCst) {
+        return Err("조회를 취소했습니다.".into());
+    }
     if windows.is_empty() {
         return Err(
             "agy CLI에서 한도 정보를 가져오지 못했습니다. 터미널에서 `agy` 로그인 상태를 확인하세요."
@@ -820,10 +859,9 @@ pub async fn fetch_antigravity_usage(
 
     // 3) Run `agy` CLI on explicit refresh OR once on app startup if installed (never automated polling).
     let has_agy = find_agy_binary().is_some();
-    let should_try_agy =
-        has_agy && (force || !AGY_STARTUP_DONE.swap(true, Ordering::SeqCst));
+    let should_try_agy = has_agy && (force || !AGY_STARTUP_DONE.swap(true, Ordering::SeqCst));
     if should_try_agy {
-        if let Ok(cli_usage) = fetch_via_agy_cli(cache).await {
+        if let Ok(cli_usage) = fetch_via_agy_cli(cache, Cancel::default()).await {
             return cli_usage;
         }
     }

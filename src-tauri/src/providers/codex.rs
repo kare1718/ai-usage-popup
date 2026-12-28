@@ -1,11 +1,11 @@
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use super::log_index::Index;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
-use walkdir::WalkDir;
 
 use crate::models::{ProviderUsage, QuotaWindow};
 use crate::providers::{
@@ -90,7 +90,10 @@ fn parse_reset_timestamp(val: &Value) -> Option<String> {
     }
     if let Some(n) = val.as_i64() {
         let secs = if n > 10_000_000_000 { n / 1000 } else { n };
-        return Utc.timestamp_opt(secs, 0).single().map(|dt| dt.to_rfc3339());
+        return Utc
+            .timestamp_opt(secs, 0)
+            .single()
+            .map(|dt| dt.to_rfc3339());
     }
     None
 }
@@ -110,14 +113,16 @@ pub fn parse_wham_usage_response(json: &Value) -> (Option<String>, Vec<QuotaWind
                         .get("limit_window_seconds")
                         .and_then(Value::as_u64)
                         .map(|s| s / 60);
-                    let resets_at = w
-                        .get("reset_at")
-                        .and_then(parse_reset_timestamp)
-                        .or_else(|| {
-                            w.get("reset_after_seconds").and_then(Value::as_i64).map(|s| {
-                                (Utc::now() + chrono::Duration::seconds(s)).to_rfc3339()
-                            })
-                        });
+                    let resets_at =
+                        w.get("reset_at")
+                            .and_then(parse_reset_timestamp)
+                            .or_else(|| {
+                                w.get("reset_after_seconds")
+                                    .and_then(Value::as_i64)
+                                    .map(|s| {
+                                        (Utc::now() + chrono::Duration::seconds(s)).to_rfc3339()
+                                    })
+                            });
 
                     windows.push(QuotaWindow {
                         label: window_label_from_minutes(window_minutes, fallback),
@@ -149,14 +154,11 @@ fn extract_rollout_rate_limits(rl: &Value) -> Vec<QuotaWindow> {
     for (slot, fallback) in [("primary", "5시간"), ("secondary", "주간")] {
         if let Some(w) = rl.get(slot).filter(|v| v.is_object()) {
             if let Some(pct) = w.get("used_percent").and_then(Value::as_f64) {
-                let minutes = w
-                    .get("window_minutes")
-                    .and_then(Value::as_u64)
-                    .or_else(|| {
-                        w.get("limit_window_seconds")
-                            .and_then(Value::as_u64)
-                            .map(|s| s / 60)
-                    });
+                let minutes = w.get("window_minutes").and_then(Value::as_u64).or_else(|| {
+                    w.get("limit_window_seconds")
+                        .and_then(Value::as_u64)
+                        .map(|s| s / 60)
+                });
                 let resets_at = w
                     .get("resets_at")
                     .or_else(|| w.get("reset_at"))
@@ -189,148 +191,141 @@ pub fn scan_codex_rollouts(codex_dir: &Path) -> CodexRolloutStats {
     let today_utc = start_of_today_utc();
     let week_cutoff = Utc::now() - chrono::Duration::days(7);
     let month_cutoff = Utc::now() - chrono::Duration::days(30);
-    let mtime_cutoff = SystemTime::now()
-        .checked_sub(Duration::from_secs(31 * 86_400))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-
-    for entry in WalkDir::new(sessions_dir)
-        .max_depth(6)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata() {
-            if let Ok(modified) = meta.modified() {
-                if modified < mtime_cutoff {
-                    continue;
-                }
-            }
-        }
-
-        let Ok(file) = File::open(path) else {
-            continue;
-        };
-        let reader = BufReader::new(file);
-        let mut current_model = "gpt-5-codex".to_string();
-        let mut prev_total_tokens: u64 = 0;
-
-        for line in reader.lines().map_while(Result::ok) {
-            if !line.contains("token_count") && !line.contains("turn_context") {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-
-            let payload = v.get("payload").unwrap_or(&v);
-            if payload.get("type").and_then(Value::as_str) == Some("turn_context")
-                || v.get("type").and_then(Value::as_str) == Some("turn_context")
-            {
-                if let Some(m) = payload.get("model").and_then(Value::as_str) {
-                    current_model = m.to_string();
-                }
-                continue;
-            }
-
-            let is_token_count = payload.get("type").and_then(Value::as_str) == Some("token_count")
-                || v.get("type").and_then(Value::as_str) == Some("token_count");
-            if !is_token_count {
-                continue;
-            }
-
-            let ts = v
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc));
-
-            stats.has_any_logs = true;
-
-            if let Some(rl) = payload.get("rate_limits").filter(|x| x.is_object()) {
-                let should_update = match (ts, stats.latest_ts) {
-                    (Some(cur), Some(prev)) => cur >= prev,
-                    (Some(_), None) => true,
-                    (None, None) => true,
-                    _ => false,
-                };
-                if should_update {
-                    let parsed = extract_rollout_rate_limits(rl);
-                    if !parsed.is_empty() {
-                        stats.latest_windows = parsed;
-                        stats.latest_ts = ts;
-                        if let Some(p) = rl.get("plan_type").and_then(Value::as_str) {
-                            stats.plan = Some(format_plan_name(p));
-                        }
-                    }
-                }
-            }
-
-            if let Some(ts) = ts {
-                if ts < month_cutoff {
-                    continue;
-                }
-                if let Some(info) = payload.get("info").filter(|x| x.is_object()) {
-                    // Use total_token_usage change guard to avoid counting duplicate bar-only events.
-                    let running_total = info
-                        .get("total_token_usage")
-                        .and_then(|t| t.get("total_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-
-                    if running_total > 0 && running_total == prev_total_tokens {
-                        continue;
-                    }
-                    if running_total > 0 {
-                        prev_total_tokens = running_total;
-                    }
-
-                    if let Some(last) = info.get("last_token_usage").filter(|x| x.is_object()) {
-                        let input = last
-                            .get("input_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let cached = last
-                            .get("cached_input_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let output = last
-                            .get("output_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let uncached_in = input.saturating_sub(cached);
-                        let turn_total = input + output;
-                        if turn_total > 0 {
-                            let cost = estimate_token_cost_usd(
-                                &current_model,
-                                uncached_in,
-                                cached,
-                                0,
-                                output,
-                            );
-                            stats.month_tokens += turn_total;
-                            stats.month_cost_usd += cost;
-                            if ts >= week_cutoff {
-                                stats.week_tokens += turn_total;
-                                stats.week_cost_usd += cost;
-                            }
-                            if ts >= today_utc {
-                                stats.today_tokens += turn_total;
-                                stats.today_cost_usd += cost;
-                                stats.today_requests += 1;
-                            }
-                        }
-                    }
-                }
+    struct Rollout {
+        model: String,
+        previous: u64,
+        stats: CodexRolloutStats,
+        rows: Vec<(DateTime<Utc>, u64, f64)>,
+    }
+    impl Default for Rollout {
+        fn default() -> Self {
+            Self {
+                model: "gpt-5-codex".into(),
+                previous: 0,
+                stats: Default::default(),
+                rows: vec![],
             }
         }
     }
+    static INDEX: LazyLock<Mutex<Index<Rollout>>> = LazyLock::new(Default::default);
+    let mut index = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    for file in index.scan(&[sessions_dir], |file, line| {
+        if !line.contains("token_count") && !line.contains("turn_context") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            return;
+        };
 
+        let payload = v.get("payload").unwrap_or(&v);
+        if payload.get("type").and_then(Value::as_str) == Some("turn_context")
+            || v.get("type").and_then(Value::as_str) == Some("turn_context")
+        {
+            if let Some(m) = payload.get("model").and_then(Value::as_str) {
+                file.model = m.to_string();
+            }
+            return;
+        }
+
+        let is_token_count = payload.get("type").and_then(Value::as_str) == Some("token_count")
+            || v.get("type").and_then(Value::as_str) == Some("token_count");
+        if !is_token_count {
+            return;
+        }
+
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+
+        file.stats.has_any_logs = true;
+
+        if let Some(rl) = payload.get("rate_limits").filter(|x| x.is_object()) {
+            let should_update = match (ts, file.stats.latest_ts) {
+                (Some(cur), Some(prev)) => cur >= prev,
+                (Some(_), None) => true,
+                (None, None) => true,
+                _ => false,
+            };
+            if should_update {
+                let parsed = extract_rollout_rate_limits(rl);
+                if !parsed.is_empty() {
+                    file.stats.latest_windows = parsed;
+                    file.stats.latest_ts = ts;
+                    if let Some(p) = rl.get("plan_type").and_then(Value::as_str) {
+                        file.stats.plan = Some(format_plan_name(p));
+                    }
+                }
+            }
+        }
+
+        if let Some(ts) = ts {
+            if ts < month_cutoff {
+                return;
+            }
+            if let Some(info) = payload.get("info").filter(|x| x.is_object()) {
+                // Use total_token_usage change guard to avoid counting duplicate bar-only events.
+                let running_total = info
+                    .get("total_token_usage")
+                    .and_then(|t| t.get("total_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+
+                if running_total > 0 && running_total == file.previous {
+                    return;
+                }
+                if running_total > 0 {
+                    file.previous = running_total;
+                }
+
+                if let Some(last) = info.get("last_token_usage").filter(|x| x.is_object()) {
+                    let input = last
+                        .get("input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let cached = last
+                        .get("cached_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let output = last
+                        .get("output_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let uncached_in = input.saturating_sub(cached);
+                    let turn_total = input + output;
+                    if turn_total > 0 {
+                        let cost =
+                            estimate_token_cost_usd(&file.model, uncached_in, cached, 0, output);
+                        file.rows.push((ts, turn_total, cost));
+                    }
+                }
+            }
+        }
+    }) {
+        stats.has_any_logs |= file.stats.has_any_logs;
+        if !file.stats.latest_windows.is_empty() && file.stats.latest_ts >= stats.latest_ts {
+            stats.latest_windows = file.stats.latest_windows.clone();
+            stats.latest_ts = file.stats.latest_ts;
+            stats.plan = file.stats.plan.clone();
+        }
+        for &(ts, total, cost) in &file.rows {
+            if ts < month_cutoff {
+                continue;
+            }
+            stats.month_tokens += total;
+            stats.month_cost_usd += cost;
+            if ts >= week_cutoff {
+                stats.week_tokens += total;
+                stats.week_cost_usd += cost;
+            }
+            if ts >= today_utc {
+                stats.today_tokens += total;
+                stats.today_cost_usd += cost;
+                stats.today_requests += 1;
+            }
+        }
+    }
     stats
 }
 
@@ -447,7 +442,8 @@ pub async fn fetch_codex_usage(
                 usage
             }
             Err(e) => {
-                let usage = fallback_usage(rollout, format!("응답 파싱 실패({e}) — 로컬 로그 표시"));
+                let usage =
+                    fallback_usage(rollout, format!("응답 파싱 실패({e}) — 로컬 로그 표시"));
                 cache.put(CACHE_KEY, usage.clone(), None);
                 usage
             }

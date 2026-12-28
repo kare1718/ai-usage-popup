@@ -1,10 +1,12 @@
 pub mod activity;
 pub mod antigravity;
 pub mod claude;
+pub mod cli;
 pub mod codex;
 pub mod copilot;
 pub mod gemini;
 pub mod grok;
+mod log_index;
 pub mod service_api;
 
 use std::collections::HashMap;
@@ -187,12 +189,21 @@ pub async fn fetch_dashboard(
     cache: &ProviderCache,
     settings: &AppSettings,
     force: bool,
+    progress: Option<&tauri::ipc::Channel<ProviderUsage>>,
 ) -> UsageDashboard {
-    let min_ttl = Duration::from_secs(settings.poll_interval_sec.max(90));
+    // The UI timer sets the cadence. A second full interval from scan *completion*
+    // would skip the next tick. Only coalesce concurrent/rapid requests here.
+    let min_ttl = Duration::from_secs(15);
+    let report = |p: ProviderUsage| {
+        if let Some(ch) = progress {
+            let _ = ch.send(p.clone());
+        }
+        Some(p)
+    };
 
     let claude_fut = async {
         if settings.enabled_providers.claude {
-            Some(claude::fetch_claude_usage(client, cache, min_ttl, force).await)
+            report(claude::fetch_claude_usage(client, cache, min_ttl, force).await)
         } else {
             None
         }
@@ -200,7 +211,7 @@ pub async fn fetch_dashboard(
 
     let codex_fut = async {
         if settings.enabled_providers.codex {
-            Some(codex::fetch_codex_usage(client, cache, min_ttl, force).await)
+            report(codex::fetch_codex_usage(client, cache, min_ttl, force).await)
         } else {
             None
         }
@@ -208,7 +219,7 @@ pub async fn fetch_dashboard(
 
     let antigravity_fut = async {
         if settings.enabled_providers.antigravity {
-            Some(antigravity::fetch_antigravity_usage(cache, min_ttl, force).await)
+            report(antigravity::fetch_antigravity_usage(cache, min_ttl, force).await)
         } else {
             None
         }
@@ -216,7 +227,7 @@ pub async fn fetch_dashboard(
 
     let gemini_fut = async {
         if settings.enabled_providers.gemini {
-            Some(gemini::fetch_gemini_usage(client, cache, min_ttl, force).await)
+            report(gemini::fetch_gemini_usage(client, cache, min_ttl, force).await)
         } else {
             None
         }
@@ -224,7 +235,7 @@ pub async fn fetch_dashboard(
 
     let grok_fut = async {
         if settings.enabled_providers.grok {
-            Some(grok::fetch_grok_usage(client, cache, min_ttl, force).await)
+            report(grok::fetch_grok_usage(client, cache, min_ttl, force).await)
         } else {
             None
         }
@@ -232,7 +243,7 @@ pub async fn fetch_dashboard(
 
     let copilot_fut = async {
         if settings.enabled_providers.copilot {
-            Some(copilot::fetch_copilot_usage(client, cache, min_ttl, force).await)
+            report(copilot::fetch_copilot_usage(client, cache, min_ttl, force).await)
         } else {
             None
         }
@@ -246,16 +257,15 @@ pub async fn fetch_dashboard(
         }
     };
 
-    let (claude_res, codex_res, agy_res, gemini_res, grok_res, copilot_res, service_api) =
-        tokio::join!(
-            claude_fut,
-            codex_fut,
-            antigravity_fut,
-            gemini_fut,
-            grok_fut,
-            copilot_fut,
-            service_fut
-        );
+    let (claude_res, codex_res, agy_res, gemini_res, grok_res, copilot_res, service_api) = tokio::join!(
+        claude_fut,
+        codex_fut,
+        antigravity_fut,
+        gemini_fut,
+        grok_fut,
+        copilot_fut,
+        service_fut
+    );
 
     let mut providers = Vec::new();
     if let Some(p) = claude_res {
@@ -277,10 +287,16 @@ pub async fn fetch_dashboard(
         providers.push(p);
     }
 
+    let fetched_at = providers
+        .iter()
+        .map(|p| &p.fetched_at)
+        .min()
+        .cloned()
+        .unwrap_or_else(now_iso);
     UsageDashboard {
         providers,
         service_api,
-        fetched_at: now_iso(),
+        fetched_at,
     }
 }
 
@@ -316,5 +332,50 @@ mod tests {
         assert!(!is_epoch_expired(future_sec));
         assert!(!is_epoch_expired(future_sec * 1000));
         assert!(is_epoch_expired(1_600_000_000));
+    }
+}
+
+#[cfg(test)]
+mod local_regressions {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn nested_requests_are_counted_once() {
+        let root =
+            std::env::temp_dir().join(format!("jogyo-data-{}", Utc::now().timestamp_micros()));
+        let deep = root.join("projects/a/b/subagents/c/d/e");
+        fs::create_dir_all(&deep).unwrap();
+        let make = |id: &str| {
+            serde_json::json!({"timestamp":now_iso(),"type":"assistant","message":{"id":id,"usage":{"input_tokens":15,"output_tokens":3}}}).to_string()
+        };
+        fs::write(root.join("projects/a/main.jsonl"), make("a")).unwrap();
+        fs::write(
+            deep.join("nested.jsonl"),
+            format!("{}\n{}\n", make("a"), make("b")),
+        )
+        .unwrap();
+        assert_eq!(claude::scan_claude_logs(&root).month_tokens, 36);
+        assert_eq!(claude::scan_claude_logs(&root).month_tokens, 36);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[ignore = "Opt-in local measurement. Only prints counts and elapsed time."]
+    fn measure_local_usage() {
+        let home = home_dir().unwrap();
+        for i in 0..3 {
+            let t = Instant::now();
+            let (cl, co) = std::thread::scope(|scope| {
+                let cl = scope.spawn(|| claude::scan_claude_logs(&home.join(".claude")));
+                let co = codex::scan_codex_rollouts(&home.join(".codex"));
+                (cl.join().unwrap(), co)
+            });
+            println!(
+                "run={} ms={} claude30={} codex30={}",
+                i + 1,
+                t.elapsed().as_millis(),
+                cl.month_tokens,
+                co.month_tokens
+            );
+        }
     }
 }

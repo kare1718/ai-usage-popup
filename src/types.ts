@@ -6,6 +6,7 @@ export interface QuotaWindow {
 }
 
 export type ProviderStatus =
+  | "loading"
   | "ok"
   | "local_only"
   | "expired"
@@ -14,7 +15,8 @@ export type ProviderStatus =
   | "error";
 
 export interface ProviderUsage {
-  id: "claude" | "codex" | "antigravity" | "gemini" | "grok" | "copilot" | string;
+  id:
+    "claude" | "codex" | "antigravity" | "gemini" | "grok" | "copilot" | string;
   name: string;
   status: ProviderStatus;
   source: string;
@@ -33,7 +35,7 @@ export interface ProviderUsage {
 
 export interface CostBreakdownItem {
   label: string;
-  calls: number;
+  calls: number | null;
   costUsd: number;
   costKrw: number;
 }
@@ -43,8 +45,8 @@ export interface ServiceApiUsage {
   mode: "none" | "custom_server" | "provider_admin" | string;
   status: "ok" | "not_configured" | "error" | string;
   periodLabel: string;
-  totalCalls: number;
-  totalTokens: number;
+  totalCalls: number | null;
+  totalTokens: number | null;
   totalCostUsd: number;
   totalCostKrw: number;
   fxRate: number;
@@ -120,9 +122,12 @@ export interface AppSettings {
   displayMode: "used" | "remaining";
   fontSize: "normal" | "large";
   showMascots: boolean;
+  characterMotion: "system" | "on" | "off";
+  nicknames?: Record<string, string>;
   autoUpdate: boolean;
   showLiveActivity: boolean;
   notifyTaskComplete: boolean;
+  notificationTitles: boolean;
   hideUnconfigured: boolean;
   windowX?: number | null;
   windowY?: number | null;
@@ -130,7 +135,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "0.3.3";
+export const APP_VERSION = "1.0.1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -147,12 +152,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   snapToEdges: true,
   edgeAutoHide: false,
   dockedEdge: "right",
-  displayMode: "used",
+  displayMode: "remaining",
   fontSize: "normal",
   showMascots: true,
+  characterMotion: "system",
+  nicknames: {},
   autoUpdate: true,
   showLiveActivity: true,
   notifyTaskComplete: true,
+  notificationTitles: true,
   hideUnconfigured: false,
   windowX: null,
   windowY: null,
@@ -191,8 +199,18 @@ export function createPreviewDashboard(): UsageDashboard {
         source: "OAuth API",
         plan: "Max",
         windows: [
-          { label: "5시간", usedPercent: 42, resetsAt: in2h, windowMinutes: 300 },
-          { label: "주간", usedPercent: 68, resetsAt: in3d, windowMinutes: 10080 },
+          {
+            label: "5시간",
+            usedPercent: 42,
+            resetsAt: in2h,
+            windowMinutes: 300,
+          },
+          {
+            label: "주간",
+            usedPercent: 68,
+            resetsAt: in3d,
+            windowMinutes: 10080,
+          },
         ],
         todayTokens: 3_200_000,
         todayCostUsd: 5.8,
@@ -201,7 +219,8 @@ export function createPreviewDashboard(): UsageDashboard {
         weekCostUsd: 89.2,
         monthTokens: 192_000_000,
         monthCostUsd: 342.5,
-        detail: "인증 소스: 자격 증명 관리자 · 토큰 집계는 프롬프트 캐시 읽기 포함",
+        detail:
+          "인증 소스: 자격 증명 관리자 · 토큰 집계는 프롬프트 캐시 읽기 포함",
         fetchedAt: now.toISOString(),
       },
       {
@@ -211,7 +230,12 @@ export function createPreviewDashboard(): UsageDashboard {
         source: "Codex API",
         plan: "Pro",
         windows: [
-          { label: "주간", usedPercent: 18, resetsAt: in6d, windowMinutes: 10080 },
+          {
+            label: "주간",
+            usedPercent: 18,
+            resetsAt: in6d,
+            windowMinutes: 10080,
+          },
         ],
         todayTokens: 920_000,
         todayCostUsd: 1.45,
@@ -230,8 +254,18 @@ export function createPreviewDashboard(): UsageDashboard {
         source: "agy CLI",
         plan: "Pro",
         windows: [
-          { label: "Gemini 5시간", usedPercent: 28, resetsAt: in2h, windowMinutes: 300 },
-          { label: "Gemini 주간", usedPercent: 44, resetsAt: in3d, windowMinutes: 10080 },
+          {
+            label: "Gemini 5시간",
+            usedPercent: 28,
+            resetsAt: in2h,
+            windowMinutes: 300,
+          },
+          {
+            label: "Gemini 주간",
+            usedPercent: 44,
+            resetsAt: in3d,
+            windowMinutes: 10080,
+          },
         ],
         todayTokens: 0,
         todayCostUsd: null,
@@ -250,8 +284,18 @@ export function createPreviewDashboard(): UsageDashboard {
         source: "Gemini API",
         plan: "Workspace",
         windows: [
-          { label: "Pro 한도", usedPercent: 35, resetsAt: in2h, windowMinutes: 1440 },
-          { label: "Flash 한도", usedPercent: 12, resetsAt: in2h, windowMinutes: 1440 },
+          {
+            label: "Pro 한도",
+            usedPercent: 35,
+            resetsAt: in2h,
+            windowMinutes: 1440,
+          },
+          {
+            label: "Flash 한도",
+            usedPercent: 12,
+            resetsAt: in2h,
+            windowMinutes: 1440,
+          },
         ],
         todayTokens: 410_000,
         todayCostUsd: 0.32,
@@ -270,7 +314,12 @@ export function createPreviewDashboard(): UsageDashboard {
         source: "Grok CLI API",
         plan: "SuperGrok",
         windows: [
-          { label: "주간 크레딧", usedPercent: 78, resetsAt: in3d, windowMinutes: 10080 },
+          {
+            label: "주간 크레딧",
+            usedPercent: 78,
+            resetsAt: in3d,
+            windowMinutes: 10080,
+          },
         ],
         todayTokens: 640_000,
         todayCostUsd: 0.9,
@@ -289,7 +338,12 @@ export function createPreviewDashboard(): UsageDashboard {
         source: "Copilot API",
         plan: "Pro",
         windows: [
-          { label: "프리미엄(월간)", usedPercent: 31, resetsAt: in6d, windowMinutes: 43200 },
+          {
+            label: "프리미엄(월간)",
+            usedPercent: 31,
+            resetsAt: in6d,
+            windowMinutes: 43200,
+          },
         ],
         todayTokens: 0,
         todayCostUsd: null,
@@ -313,9 +367,9 @@ export function createPreviewDashboard(): UsageDashboard {
       totalCostKrw: 33827,
       fxRate: 1380,
       breakdown: [
-        { label: "qna_deep_answer", calls: 510, costUsd: 14.2, costKrw: 19596 },
-        { label: "question_gen", calls: 320, costUsd: 6.1, costKrw: 8418 },
-        { label: "sms_assist", calls: 590, costUsd: 4.21, costKrw: 5813 },
+        { label: "질문 답변", calls: 510, costUsd: 14.2, costKrw: 19596 },
+        { label: "문항 생성", calls: 320, costUsd: 6.1, costKrw: 8418 },
+        { label: "문자 작성", calls: 590, costUsd: 4.21, costKrw: 5813 },
       ],
       detail: null,
       fetchedAt: now.toISOString(),
