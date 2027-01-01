@@ -1,7 +1,7 @@
 {
   "name": "ai-usage-popup",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "강인T 조교실 — 도트 조교들과 함께 보는 AI 사용량과 작업 현황",
   "type": "module",
   "scripts": {

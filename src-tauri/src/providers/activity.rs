@@ -478,7 +478,7 @@ pub fn parse_claude_session(
                 } else if v.get("isMeta").and_then(Value::as_bool) != Some(true) {
                     info.turn_done = Some(false);
                 }
-            } else if typ == "progress" {
+            } else if matches!(typ, "progress" | "api-request") {
                 info.turn_done = Some(false);
             }
         }
@@ -501,6 +501,54 @@ pub fn parse_claude_session(
     info
 }
 
+// Children update their parent in place. They never generate receipts or completion events.
+fn apply_collaboration(
+    sessions: &mut Vec<SessionActivity>,
+    provider: &str,
+    children: HashMap<String, (usize, String)>,
+    titles: &HashMap<String, String>,
+) {
+    for (parent, (count, at)) in children {
+        let id = format!("{provider}:{parent}");
+        if !sessions.iter().any(|s| s.id == id) {
+            sessions.push(SessionActivity {
+                id: id.clone(),
+                session_name: titles
+                    .get(&parent)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{} 작업", provider_display_name(provider))),
+                project: None,
+                state: "working".into(),
+                updated_at: at.clone(),
+                completion_token: None,
+            });
+        }
+        if let Some(row) = sessions.iter_mut().find(|s| s.id == id) {
+            row.session_name = format!("협업 {count}명 · {}", row.session_name);
+            row.state = "working".into();
+            row.completion_token = None;
+            if row.updated_at < at {
+                row.updated_at = at;
+            }
+        }
+    }
+}
+
+fn record_child(out: &mut HashMap<String, (usize, String)>, parent: &str, at: String) {
+    if parent.is_empty()
+        || !parent
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return;
+    }
+    let row = out.entry(parent.to_string()).or_default();
+    row.0 += 1;
+    if row.1 < at {
+        row.1 = at;
+    }
+}
+
 fn detect_claude_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActivity> {
     let mut roots = Vec::new();
     if let Ok(custom) = std::env::var("CLAUDE_CONFIG_DIR") {
@@ -514,19 +562,12 @@ fn detect_claude_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActi
         roots.push(home.join(".config").join("claude").join("projects"));
     }
 
-    let candidates = top_recent_files(&roots, 3, |p| {
-        if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            return false;
-        }
-        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if fname.starts_with("agent-") {
-            return false;
-        }
-        // Skip subagent directories
-        !p.components()
-            .any(|c| c.as_os_str().to_str() == Some("subagents"))
+    roots.sort();
+    roots.dedup();
+    let candidates = top_recent_files(&roots, 4, |p| {
+        p.extension().and_then(|e| e.to_str()) == Some("jsonl")
     });
-
+    let mut children = HashMap::new();
     let mut index_cache: HashMap<
         PathBuf,
         HashMap<String, (Option<String>, Option<String>, Option<String>)>,
@@ -542,6 +583,27 @@ fn detect_claude_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActi
             .unwrap_or("session")
             .to_string();
 
+        let parent_dir = path.parent();
+        if parent_dir
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "subagents")
+            || file_stem.starts_with("agent-")
+        {
+            if elapsed <= WORKING_IDLE_SECS {
+                let tail = read_file_tail(&path, 128 * 1024).unwrap_or_default();
+                let parsed = parse_claude_session("", &tail, None);
+                let parent = parent_dir
+                    .filter(|p| p.ends_with("subagents"))
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .or(parsed.session_id.as_deref());
+                if let Some(parent) = parent.filter(|_| parsed.turn_done == Some(false)) {
+                    record_child(&mut children, parent, updated_at);
+                }
+            }
+            continue;
+        }
         let index_entry = path.parent().and_then(|parent| {
             let entry_map = index_cache
                 .entry(parent.to_path_buf())
@@ -586,6 +648,7 @@ fn detect_claude_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActi
         });
     }
 
+    apply_collaboration(&mut sessions, "claude", children, &HashMap::new());
     build_provider_activity("claude", sessions)
 }
 
@@ -599,6 +662,7 @@ pub struct CodexSessionInfo {
     pub project: Option<String>,
     pub session_name: Option<String>,
     pub is_subagent: bool,
+    pub parent_id: Option<String>,
     pub turn_done: Option<bool>,
     pub completion_token: Option<String>,
 }
@@ -697,6 +761,17 @@ pub fn parse_codex_session(
                     .is_some_and(|s| !s.is_empty())
             {
                 info.is_subagent = true;
+                if !crate::desk::noninteractive(payload) {
+                    info.parent_id = payload
+                        .get("parent_thread_id")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            payload
+                                .pointer("/source/subagent/thread_spawn/parent_thread_id")
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::to_owned);
+                }
             }
         }
 
@@ -846,6 +921,7 @@ fn detect_codex_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActiv
                 .is_some_and(|n| n.starts_with("rollout-"))
     });
 
+    let mut children = HashMap::new();
     let mut sessions = Vec::new();
     for (path, modified) in candidates {
         let elapsed = elapsed_secs(modified);
@@ -864,6 +940,13 @@ fn detect_codex_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActiv
             }
         }
         if parsed.is_subagent {
+            if let Some(parent) = parsed.parent_id.filter(|_| {
+                elapsed <= WORKING_IDLE_SECS
+                    && parsed.turn_done == Some(false)
+                    && !awaiting_reply(&tail)
+            }) {
+                record_child(&mut children, &parent, updated_at);
+            }
             continue;
         }
 
@@ -915,6 +998,7 @@ fn detect_codex_activity(batch: &mut crate::desk::Batch) -> Option<ProviderActiv
         });
     }
 
+    apply_collaboration(&mut sessions, "codex", children, &index_titles);
     build_provider_activity("codex", sessions)
 }
 
@@ -1116,7 +1200,7 @@ fn detect_antigravity_activity() -> Option<ProviderActivity> {
 // ---------------------------------------------------------------------------
 
 pub fn parse_gemini_chat_session(raw: &str) -> (Option<String>, Option<String>, Option<bool>) {
-    let Ok(json) = serde_json::from_str::<Value>(raw) else {
+    let Some(json) = super::gemini::gemini_chat(raw) else {
         return (None, None, None);
     };
     let sid = json
@@ -1182,11 +1266,14 @@ fn detect_gemini_activity() -> Option<ProviderActivity> {
     let home = home_dir()?;
     let tmp_root = home.join(".gemini").join("tmp");
     let candidates = top_recent_files(&[tmp_root], 4, |p| {
-        p.extension().and_then(|e| e.to_str()) == Some("json")
-            && p.parent()
-                .and_then(|d| d.file_name())
-                .and_then(|n| n.to_str())
-                == Some("chats")
+        matches!(
+            p.extension().and_then(|e| e.to_str()),
+            Some("json" | "jsonl")
+        ) && p
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            == Some("chats")
     });
 
     let mut sessions = Vec::new();
@@ -1840,4 +1927,26 @@ mod completion_regressions {
         assert_eq!(tracker.process_snapshot(&after, now).len(), 1);
         assert_eq!(after["codex"].state, "working");
     }
+}
+
+#[test]
+fn collaborators_count_as_one_working_parent() {
+    let mut sessions = vec![];
+    let mut children = HashMap::new();
+    let parsed = parse_codex_session(
+        r#"{"type":"session_meta","payload":{"source":{"subagent":{"thread_spawn":{"parent_thread_id":"main"}}}}}"#,
+        r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+        &HashMap::new(),
+    );
+    let parent = parsed.parent_id.unwrap();
+    assert_eq!(parent, "main");
+    record_child(&mut children, &parent, "01".into());
+    record_child(&mut children, &parent, "02".into());
+    apply_collaboration(&mut sessions, "codex", children, &HashMap::new());
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "codex:main");
+    assert!(sessions[0].session_name.starts_with("협업 2명"));
+    assert_eq!(sessions[0].updated_at, "02");
+    assert!(sessions[0].completion_token.is_none());
+    assert_eq!(sessions[0].state, "working");
 }

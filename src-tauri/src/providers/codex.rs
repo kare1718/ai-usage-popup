@@ -334,6 +334,7 @@ pub async fn fetch_codex_usage(
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
+    progress: Option<&tauri::ipc::Channel<ProviderUsage>>,
 ) -> ProviderUsage {
     if let Some(cached) = cache.get_fresh(CACHE_KEY, min_ttl, force) {
         return cached;
@@ -344,10 +345,49 @@ pub async fn fetch_codex_usage(
     };
 
     let dir_clone = codex_dir.clone();
-    let rollout = tokio::task::spawn_blocking(move || scan_codex_rollouts(&dir_clone))
-        .await
-        .unwrap_or_default();
+    let logs = tokio::task::spawn_blocking(move || scan_codex_rollouts(&dir_clone));
+    let mut usage = fetch_remote(codex_dir, CodexRolloutStats::default(), client, cache).await;
+    if let Some(ch) = progress.filter(|_| usage.status == "ok" && !usage.windows.is_empty()) {
+        let _ = ch.send(usage.clone());
+    }
+    let totals = logs.await.unwrap_or_default();
+    if totals.has_any_logs {
+        usage.today_tokens = totals.today_tokens;
+        usage.today_cost_usd = Some(totals.today_cost_usd);
+        usage.today_requests = totals.today_requests;
+        usage.week_tokens = totals.week_tokens;
+        usage.week_cost_usd = Some(totals.week_cost_usd);
+        usage.month_tokens = totals.month_tokens;
+        usage.month_cost_usd = Some(totals.month_cost_usd);
+        if usage.status == "not_configured" {
+            usage.status = "local_only".into();
+            usage.source = "로컬 로그".into();
+        }
+    }
+    if usage.windows.is_empty() && !totals.latest_windows.is_empty() {
+        usage.windows = totals.latest_windows;
+        usage.status = "local_only".into();
+        usage.source = "로컬 세션".into();
+        if usage.plan.is_none() {
+            usage.plan = totals.plan;
+        }
+    }
+    if let Ok(mut entries) = cache.entries.lock() {
+        if let Some(entry) = entries.get_mut(CACHE_KEY) {
+            if entry.provider.fetched_at == usage.fetched_at {
+                entry.provider = usage.clone();
+            }
+        }
+    }
+    usage
+}
 
+async fn fetch_remote(
+    codex_dir: PathBuf,
+    rollout: CodexRolloutStats,
+    client: &reqwest::Client,
+    cache: &ProviderCache,
+) -> ProviderUsage {
     let auth = read_codex_auth(&codex_dir);
     let Some(auth) = auth else {
         let usage = if rollout.has_any_logs {

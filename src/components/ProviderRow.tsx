@@ -1,3 +1,4 @@
+import { QuotaLink } from "./QuotaNews";
 import { nickname, stateFor } from "../utils/office";
 import { useState } from "react";
 import {
@@ -119,7 +120,6 @@ export function ProviderRow({
   pin: string | null;
   onPin: (key: string | null) => void;
 }) {
-  const [confirmQuery, setConfirmQuery] = useState(false);
   const windows = p.windows.filter((w) => currentLimit(w, now));
   const waitingReset = p.windows.length > windows.length;
   const highest = Math.max(0, ...windows.map((w) => w.usedPercent));
@@ -176,9 +176,11 @@ export function ProviderRow({
             </span>
           )}
           {state === "sleep" && <span className="nap-label">한도 소진</span>}
-          {p.status !== "ok" && !working && (
+          {p.status !== "ok" && (
             <span className={"connection-status " + (dim ? "muted" : "")}>
-              {statusLabel[p.status]}
+              {p.source === "Antigravity 통합"
+                ? "통합 한도"
+                : statusLabel[p.status]}
             </span>
           )}
           <ChevronDown size={15} className="chev" />
@@ -216,20 +218,25 @@ export function ProviderRow({
         )}
         {!windows.length && !waitingReset && (
           <span className="no-window">
-            {p.todayTokens > 0
-              ? "오늘 " + formatTokens(p.todayTokens) + " 토큰 · 한도 미제공"
-              : dim
-                ? "연결 방법 보기"
-                : p.status === "expired"
-                  ? "다시 로그인하세요"
-                  : "한도 정보가 없습니다"}
+            {p.id === "grok" && p.status === "ok"
+              ? "Grok 연결됨 · 사용률 미제공"
+              : p.todayTokens > 0
+                ? "오늘 " + formatTokens(p.todayTokens) + " 토큰 · 한도 미제공"
+                : dim
+                  ? "연결 방법 보기"
+                  : p.status === "expired"
+                    ? "다시 로그인하세요"
+                    : "한도 정보가 없습니다"}
           </span>
         )}
       </button>
       {open && (
         <div className="drawer">
           {windows.map((w, i) => {
-            const key = windowKey(p.id, w);
+            const key = windowKey(
+              p.source === "Antigravity 통합" ? "antigravity" : p.id,
+              w,
+            );
             return (
               <div className="breakrow" key={key + i}>
                 <span>
@@ -287,7 +294,29 @@ export function ProviderRow({
             {p.source} · {formatRelativeTime(p.fetchedAt, now)} 조회
           </p>
           {p.detail && <p className="note">{p.detail}</p>}
-          {p.status === "error" && (
+          {p.id === "claude" && (
+            <QuotaLink url="https://claude.ai/settings/usage">
+              Claude 공식 한도·리셋권 확인
+            </QuotaLink>
+          )}
+          {p.id === "codex" && (
+            <QuotaLink url="https://chatgpt.com/codex/settings/usage">
+              Codex 공식 사용량 확인
+            </QuotaLink>
+          )}
+          {s.autoReconnect &&
+            ["expired", "error", "rate_limited", "not_configured"].includes(
+              p.status,
+            ) && (
+              <p className="note">
+                {p.status === "rate_limited"
+                  ? "조회 제한이 끝나면 다시 확인합니다."
+                  : p.status === "error"
+                    ? "연결이 끊겨 자동으로 다시 시도합니다."
+                    : "로그인을 마치면 조교실이 자동으로 연결을 확인합니다."}
+              </p>
+            )}
+          {!s.autoReconnect && p.status === "error" && (
             <p className="note">
               <AlertCircle size={13} /> 새로고침 후에도 오류가 있으면 연결
               상태를 확인하세요.
@@ -310,62 +339,41 @@ export function ProviderRow({
                   .join(" · ")}
               </p>
             )}
-          {!refreshable &&
-            (waitingReset ||
-              ["error", "rate_limited", "local_only"].includes(p.status)) && (
-              <button
-                className="secondary"
-                onClick={() => refresh(p.id, true)}
-                disabled={busy}
-              >
-                <RefreshCw size={13} className={retrying ? "spin" : ""} />
-                {retrying ? "조회 중" : nickname(p.id, s) + "만 다시 조회"}
-              </button>
-            )}
+          {p.status !== "loading" && (
+            <button
+              className="secondary"
+              onClick={() =>
+                refresh(
+                  p.source === "Antigravity 통합" &&
+                    s.enabledProviders.antigravity
+                    ? "antigravity"
+                    : p.id,
+                  true,
+                )
+              }
+              disabled={busy}
+            >
+              <RefreshCw size={13} className={retrying ? "spin" : ""} />
+              {retrying
+                ? "조회 중"
+                : p.source === "Antigravity 통합"
+                  ? "통합 한도 다시 조회"
+                  : nickname(p.id, s) + "만 다시 조회"}
+            </button>
+          )}
           {refreshable &&
             (cancel ? (
               <button className="secondary" onClick={cancel}>
                 조회 취소
               </button>
-            ) : p.id === "claude" && confirmQuery ? (
-              <div
-                className="query-confirm"
-                role="group"
-                aria-label="로그인 갱신 확인"
-              >
-                <p>
-                  Haiku에 짧은 요청을 보내므로 사용량이 발생할 수 있어요. 로그인
-                  상태부터 확인하려면 아래 로그인 메뉴를 이용하세요.
-                </p>
-                <div className="inline">
-                  <button
-                    className="secondary"
-                    onClick={() => setConfirmQuery(false)}
-                  >
-                    취소
-                  </button>
-                  <button
-                    disabled={busy}
-                    className="primary"
-                    onClick={() => {
-                      setConfirmQuery(false);
-                      refresh(p.id);
-                    }}
-                  >
-                    요청 보내기
-                  </button>
-                </div>
-              </div>
             ) : (
               <button
                 className="secondary"
-                onClick={() =>
-                  p.id === "claude" ? setConfirmQuery(true) : refresh(p.id)
-                }
+                onClick={() => refresh(p.id)}
                 disabled={busy}
               >
                 <RefreshCw size={13} />
-                {p.id === "claude" ? "로그인 갱신" : "agy로 한도 조회"}
+                {p.id === "claude" ? "Claude 인증 갱신" : "agy로 한도 조회"}
               </button>
             ))}
           {showGuide && <Connect id={p.id} expired={p.status === "expired"} />}

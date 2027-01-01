@@ -815,6 +815,7 @@ pub async fn fetch_antigravity_usage(
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
+    auto_reconnect: bool,
 ) -> ProviderUsage {
     // 1) Always try passive local Antigravity language server first (zero external calls).
     let candidates = tokio::task::spawn_blocking(discover_antigravity_servers)
@@ -850,16 +851,57 @@ pub async fn fetch_antigravity_usage(
 
     // 2) Keep previously fetched `agy CLI` snapshot during automatic background polls.
     if !force {
-        if let Some(cached) = cache.get_fresh(CACHE_KEY, Duration::from_secs(86_400), false) {
+        if let Some(cached) = cache.get_fresh(CACHE_KEY, Duration::from_secs(300), false) {
             if cached.source == "agy CLI" {
                 return cached;
             }
         }
     }
 
-    // 3) Run `agy` CLI on explicit refresh OR once on app startup if installed (never automated polling).
+    // Refresh the read-only usage command after a cached CLI snapshot ages out.
+    if !force
+        && cache
+            .get_fresh(CACHE_KEY, Duration::from_secs(86_400), false)
+            .is_some_and(|p| p.source == "agy CLI")
+        && super::renew_due("agy")
+    {
+        if let Some(bin) = find_agy_binary() {
+            if let Ok(Some(windows)) = tokio::task::spawn_blocking(move || {
+                run_agy_command(
+                    &Cancel::default(),
+                    &bin,
+                    &["usage", "--output-format", "json"],
+                )
+                .map(|s| parse_agy_cli_output(&s))
+            })
+            .await
+            {
+                if !windows.is_empty() {
+                    if let Some(mut snapshot) =
+                        cache.get_fresh(CACHE_KEY, Duration::from_secs(86_400), false)
+                    {
+                        snapshot.windows = windows;
+                        snapshot.fetched_at = now_iso();
+                        cache.put(CACHE_KEY, snapshot.clone(), None);
+                        return snapshot;
+                    }
+                }
+            }
+        }
+    }
+    if !force {
+        if let Some(last) = cache
+            .get_fresh(CACHE_KEY, Duration::from_secs(86_400), false)
+            .filter(|p| p.source == "agy CLI")
+        {
+            return last;
+        }
+    }
+    // 3) Keep the full CLI fallback for startup and an explicit refresh.
     let has_agy = find_agy_binary().is_some();
-    let should_try_agy = has_agy && (force || !AGY_STARTUP_DONE.swap(true, Ordering::SeqCst));
+    let startup = !AGY_STARTUP_DONE.swap(true, Ordering::SeqCst);
+    let should_try_agy =
+        has_agy && (force || startup || (auto_reconnect && super::renew_due("agy-retry")));
     if should_try_agy {
         if let Ok(cli_usage) = fetch_via_agy_cli(cache, Cancel::default()).await {
             return cli_usage;

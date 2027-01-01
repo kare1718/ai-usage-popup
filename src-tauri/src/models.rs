@@ -236,7 +236,11 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub auto_update: bool,
     #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
+    #[serde(default = "default_true")]
     pub show_live_activity: bool,
+    #[serde(default = "default_true")]
+    pub show_system_monitor: bool,
     #[serde(default = "default_true")]
     pub notify_task_complete: bool,
     #[serde(default = "default_true")]
@@ -251,6 +255,37 @@ pub struct AppSettings {
     pub enabled_providers: EnabledProviders,
     #[serde(default)]
     pub service_api_config: ServiceApiConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsageItem {
+    pub key: String,
+    pub display_name: String,
+    pub raw_name: String,
+    pub process_count: u32,
+    pub cpu_percent: f64,
+    pub memory_bytes: u64,
+    pub memory_percent: f64,
+    pub is_ai_assistant: bool,
+    pub is_self: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemResourceSnapshot {
+    pub cpu_percent: f64,
+    pub logical_cores: u32,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub memory_percent: f64,
+    pub total_processes: u32,
+    pub ai_cpu_percent: f64,
+    pub ai_memory_bytes: u64,
+    pub top_cpu_processes: Vec<ProcessUsageItem>,
+    pub top_mem_processes: Vec<ProcessUsageItem>,
+    pub ai_processes: Vec<ProcessUsageItem>,
+    pub sampled_at: String,
 }
 
 impl Default for AppSettings {
@@ -276,7 +311,9 @@ impl Default for AppSettings {
             character_motion: default_character_motion(),
             nicknames: Default::default(),
             auto_update: true,
+            auto_reconnect: true,
             show_live_activity: true,
+            show_system_monitor: true,
             notify_task_complete: true,
             notification_titles: true,
             hide_unconfigured: false,

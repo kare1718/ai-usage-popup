@@ -1,11 +1,13 @@
 mod config;
 mod desk;
 mod models;
+mod news;
 mod providers;
+mod reconnect;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -15,8 +17,10 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+use crate::models::SystemResourceSnapshot;
 use crate::models::{AppSettings, ProviderActivity, UsageDashboard};
 use crate::providers::activity::ActivityTracker;
+use crate::providers::system_monitor::SystemMonitor;
 use crate::providers::ProviderCache;
 
 const APP_DISPLAY_NAME: &str = "강인T 조교실";
@@ -26,6 +30,7 @@ const PEEK_WIDTH_LOGICAL: f64 = 12.0;
 const PEEK_HEIGHT_LOGICAL: f64 = 128.0;
 
 pub struct AppState {
+    system_monitor: Arc<Mutex<SystemMonitor>>,
     pub inbox: Mutex<desk::Inbox>,
     pub client: reqwest::Client,
     pub cache: ProviderCache,
@@ -33,6 +38,7 @@ pub struct AppState {
     pub alerted: Mutex<HashMap<String, String>>,
     pub cli_cancel: providers::cli::Cancel,
     pub startup_warnings: Mutex<Vec<String>>,
+    usage_gate: tokio::sync::Mutex<()>,
     pub scan_gate: tokio::sync::Mutex<()>,
     pub activity_tracker: Mutex<ActivityTracker>,
     pub move_seq: AtomicU64,
@@ -400,6 +406,7 @@ async fn fetch_all_usage(
     force: Option<bool>,
     progress: tauri::ipc::Channel<crate::models::ProviderUsage>,
 ) -> Result<UsageDashboard, String> {
+    let _usage = state.usage_gate.lock().await;
     let settings = state
         .settings
         .lock()
@@ -437,19 +444,12 @@ async fn retry_provider(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<crate::models::ProviderUsage, String> {
+    let _usage = state.usage_gate.lock().await;
     let mut settings = state.settings.lock().map_err(|_| "설정 잠금 오류")?.clone();
     if !settings.enabled_providers.includes(&provider_id) {
         return Err("표시를 끈 조교입니다.".into());
     }
-    settings.enabled_providers = crate::models::EnabledProviders {
-        claude: provider_id == "claude",
-        codex: provider_id == "codex",
-        antigravity: provider_id == "antigravity",
-        gemini: provider_id == "gemini",
-        grok: provider_id == "grok",
-        copilot: provider_id == "copilot",
-    };
-    settings.show_service_api = false;
+    reconnect::subset(&mut settings, |id| id == provider_id);
     let result =
         providers::fetch_dashboard(&state.client, &state.cache, &settings, true, None).await;
     check_and_notify_thresholds(&app, &state, &settings, &result);
@@ -466,6 +466,7 @@ async fn refresh_provider_token(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<UsageDashboard, String> {
+    let _usage = state.usage_gate.lock().await;
     state.cli_cancel.store(false, Ordering::SeqCst);
     match provider_id.as_str() {
         "claude" => {
@@ -836,7 +837,7 @@ if (-not $bin) {
   if (Test-Path "$env:USERPROFILE\.grok\bin\grok.exe") { $bin = "$env:USERPROFILE\.grok\bin\grok.exe" }
 }
 Write-Host "`n브라우저가 열리면 X / SuperGrok 계정으로 로그인하세요." -ForegroundColor Green
-if ($bin) { & $bin login } else { Write-Host "새 PowerShell 창을 열고 grok login 을 실행하세요." -ForegroundColor Yellow }
+if ($bin) { & $bin login --oauth } else { Write-Host "새 PowerShell 창을 열고 grok login --oauth 를 실행하세요." -ForegroundColor Yellow }
 "#
             }
             "copilot" => {
@@ -914,6 +915,7 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState {
+            system_monitor: Arc::new(Mutex::new(SystemMonitor::default())),
             inbox: Mutex::new(desk::Inbox::load()),
             client: providers::build_http_client(),
             cache: ProviderCache::default(),
@@ -921,6 +923,7 @@ pub fn run() {
             alerted: Mutex::new(HashMap::new()),
             cli_cancel: Default::default(),
             startup_warnings: Mutex::new(vec![]),
+            usage_gate: tokio::sync::Mutex::new(()),
             scan_gate: tokio::sync::Mutex::new(()),
             activity_tracker: Mutex::new(ActivityTracker::default()),
             move_seq: AtomicU64::new(0),
@@ -1127,6 +1130,7 @@ pub fn run() {
 
             // Background 5-second local session watcher & task-completion notifier
             // Runs even when the popup is docked/peeking or hidden in the system tray!
+            tauri::async_runtime::spawn(reconnect::watch(app.handle().clone()));
             let bg_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -1169,6 +1173,9 @@ pub fn run() {
             send_test_notification,
             launch_cli_setup,
             fetch_live_activities,
+            fetch_system_resources,
+            news::quota_news,
+            news::open_quota_notice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 강인T 조교실");
@@ -1263,4 +1270,31 @@ async fn read_activity(
         snapshot.clear()
     }
     Ok(snapshot)
+}
+
+#[tauri::command]
+async fn fetch_system_resources(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<SystemResourceSnapshot>, String> {
+    if state.is_peeking.load(Ordering::SeqCst)
+        || !state.settings.lock().is_ok_and(|s| s.show_system_monitor)
+        || !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    let monitor = state.system_monitor.clone();
+    tokio::task::spawn_blocking(move || {
+        let snap = monitor
+            .lock()
+            .map_err(|_| "PC 사용량을 읽지 못했습니다.")?
+            .sample();
+        if snap.memory_total_bytes == 0 {
+            return Err("PC 사용량을 읽지 못했습니다.".to_string());
+        }
+        Ok(Some(snap))
+    })
+    .await
+    .map_err(|e| format!("PC 사용량 조회 오류: {e}"))?
 }

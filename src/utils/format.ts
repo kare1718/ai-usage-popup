@@ -1,4 +1,8 @@
-import type { QuotaWindow, UsageDashboard } from "../types";
+import type {
+  QuotaWindow,
+  UsageDashboard,
+  SystemResourceSnapshot,
+} from "../types";
 
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
@@ -139,12 +143,17 @@ export function buildClipboardSummary(
   dashboard: UsageDashboard,
   displayMode: "used" | "remaining",
   includeService = true,
+  system?: SystemResourceSnapshot | null,
 ): string {
   const lines = [
     displayMode === "remaining"
       ? "[강인T 조교실 · 잔여량]"
       : "[강인T 조교실 · 사용량]",
   ];
+  if (system)
+    lines.push(
+      `• PC 사용량: CPU ${Math.round(system.cpuPercent)}% / RAM ${Math.round(system.memoryPercent)}% (${formatMemoryPairGb(system.memoryUsedBytes, system.memoryTotalBytes)})`,
+    );
   for (const p of dashboard.providers) {
     const current = p.windows.filter((w) => currentLimit(w));
     if (current.length > 0) {
@@ -171,4 +180,23 @@ export function buildClipboardSummary(
     );
   }
   return lines.join("\n");
+}
+
+export function formatMemoryBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0MB";
+  const gib = bytes / (1024 * 1024 * 1024);
+  if (gib >= 1) {
+    return `${gib.toFixed(gib >= 10 ? 1 : 2)}GB`;
+  }
+  const mib = bytes / (1024 * 1024);
+  return `${Math.max(1, Math.round(mib))}MB`;
+}
+
+export function formatMemoryPairGb(
+  usedBytes: number,
+  totalBytes: number,
+): string {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return "0 / 0GB";
+  const gib = 1024 * 1024 * 1024;
+  return `${(usedBytes / gib).toFixed(1)} / ${(totalBytes / gib).toFixed(0)}GB`;
 }

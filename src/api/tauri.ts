@@ -4,6 +4,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
   type AppSettings,
+  type SystemResourceSnapshot,
   DEFAULT_SETTINGS,
   type ProviderActivity,
   type ProviderUsage,
@@ -198,8 +199,12 @@ export async function fetchLiveActivities(): Promise<
         sessions: [
           {
             id: "codex:thread-2",
-            state:"working",project:"겨울방학",sessionName:"예비 고1 교재 교정",updatedAt:now,
-          },{
+            state: "working",
+            project: "겨울방학",
+            sessionName: "예비 고1 교재 교정",
+            updatedAt: now,
+          },
+          {
             id: "codex:thread-1",
             state: "working",
             project: "space-scheduler",
@@ -338,4 +343,99 @@ export async function retryProvider(
   if (!isTauriRuntime())
     return (await fetchAllUsage()).providers.find((p) => p.id === providerId)!;
   return invoke<ProviderUsage>("retry_provider", { providerId });
+}
+
+export async function fetchSystemResources(): Promise<SystemResourceSnapshot | null> {
+  if (!isTauriRuntime()) {
+    const gib = 1024 * 1024 * 1024;
+    const mib = 1024 * 1024;
+    const totalMem = 32 * gib;
+    const usedMem = 18.4 * gib;
+    const topCpu = [
+      {
+        key: "claude",
+        displayName: "Claude Code",
+        rawName: "claude.exe",
+        processCount: 1,
+        cpuPercent: 11.4,
+        memoryBytes: 640 * mib,
+        memoryPercent: 2.0,
+        isAiAssistant: true,
+        isSelf: false,
+      },
+      {
+        key: "chrome",
+        displayName: "Chrome",
+        rawName: "chrome.exe",
+        processCount: 14,
+        cpuPercent: 7.8,
+        memoryBytes: 3.42 * gib,
+        memoryPercent: 10.7,
+        isAiAssistant: false,
+        isSelf: false,
+      },
+      {
+        key: "antigravity",
+        displayName: "Antigravity",
+        rawName: "Antigravity.exe",
+        processCount: 5,
+        cpuPercent: 4.2,
+        memoryBytes: 1.28 * gib,
+        memoryPercent: 4.0,
+        isAiAssistant: true,
+        isSelf: false,
+      },
+      {
+        key: "code",
+        displayName: "VS Code",
+        rawName: "Code.exe",
+        processCount: 8,
+        cpuPercent: 2.6,
+        memoryBytes: 1.65 * gib,
+        memoryPercent: 5.2,
+        isAiAssistant: false,
+        isSelf: false,
+      },
+      {
+        key: "codex",
+        displayName: "OpenAI Codex",
+        rawName: "codex.exe",
+        processCount: 1,
+        cpuPercent: 1.8,
+        memoryBytes: 310 * mib,
+        memoryPercent: 0.9,
+        isAiAssistant: true,
+        isSelf: false,
+      },
+      {
+        key: "team-kangin-popup",
+        displayName: "강인T 조교실",
+        rawName: "ai-usage-popup.exe",
+        processCount: 1,
+        cpuPercent: 0.1,
+        memoryBytes: 38 * mib,
+        memoryPercent: 0.1,
+        isAiAssistant: true,
+        isSelf: true,
+      },
+    ];
+    const topMem = [...topCpu].sort((a, b) => b.memoryBytes - a.memoryBytes);
+    const aiProcesses = topCpu.filter((p) => p.isAiAssistant);
+
+    return {
+      cpuPercent: 28.4,
+      logicalCores: 16,
+      memoryUsedBytes: usedMem,
+      memoryTotalBytes: totalMem,
+      memoryPercent: 57.5,
+      totalProcesses: 214,
+      aiCpuPercent: 17.5,
+      aiMemoryBytes: Math.round(2.24 * gib),
+      topCpuProcesses: topCpu,
+      topMemProcesses: topMem,
+      aiProcesses,
+      sampledAt: new Date().toISOString(),
+    };
+  }
+  return invoke<SystemResourceSnapshot | null>("fetch_system_resources");
 }

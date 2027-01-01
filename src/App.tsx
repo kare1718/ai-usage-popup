@@ -1,3 +1,10 @@
+import { linkedCards } from "./utils/office";
+import { QuotaNews } from "./components/QuotaNews";
+import {
+  SystemMonitorSection,
+  SystemButton,
+  useSystemResources,
+} from "./components/SystemMonitorSection";
 import {
   ReviewDesk,
   Daily,
@@ -40,7 +47,7 @@ import {
 } from "./utils/quota";
 import { nickname, running, stateFor, pendingProviders } from "./utils/office";
 import type { SettingsTab } from "./components/SettingsPanel";
-type View = "inbox" | "office" | "limits" | "activity" | "cost";
+type View = "pc" | "inbox" | "office" | "limits" | "activity" | "cost";
 const readPin = () => {
   try {
     return localStorage.getItem("highlightQuota");
@@ -399,6 +406,44 @@ export default function App() {
       document.removeEventListener("visibilitychange", onWake);
     };
   }, [inTauri, profileReady, runUpdateCheck, maybeCheckForUpdate]);
+
+  const monitorEnabled = profileReady && settings.showSystemMonitor;
+  const pc = useSystemResources(monitorEnabled && !isPeeking && !showSettings);
+
+  // Native retries keep running even if the tray WebView suspends its timers.
+  useEffect(() => {
+    if (!inTauri || !profileReady || !settings.autoReconnect) return;
+    let closed = false;
+    const stop = listen<ProviderUsage>(
+      "connection:updated",
+      ({ payload: fresh }) => {
+        const cfg = settingsRef.current;
+        if (
+          closed ||
+          !cfg.autoReconnect ||
+          !cfg.enabledProviders[
+            fresh.id as keyof AppSettings["enabledProviders"]
+          ]
+        )
+          return;
+        setDashboard((prev) => {
+          if (!prev) return prev;
+          const providers = prev.providers.map((p) =>
+            p.id === fresh.id &&
+            !(Date.parse(p.fetchedAt) > Date.parse(fresh.fetchedAt))
+              ? fresh
+              : p,
+          );
+          return { ...prev, providers };
+        });
+        setNowMs(Date.now());
+      },
+    );
+    return () => {
+      closed = true;
+      void stop.then((off) => off());
+    };
+  }, [inTauri, profileReady, settings.autoReconnect]);
 
   // Auto-poll usage
   useEffect(() => {
@@ -777,13 +822,14 @@ export default function App() {
       const text = buildClipboardSummary(
         {
           ...dashboard,
-          providers: visibleProviders.map((p) => ({
+          providers: originalProviders.map((p) => ({
             ...p,
             name: nickname(p.id, settings) + " (" + p.name + ")",
           })),
         },
         settings.displayMode,
         settings.showServiceApi,
+        monitorEnabled ? pc.snapshot : null,
       );
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -906,7 +952,7 @@ export default function App() {
   for (const r of items)
     if (r.state === "pending")
       pendingById[r.providerId] = (pendingById[r.providerId] || 0) + 1;
-  const visibleProviders = allProviders.filter(
+  const visibleProviders = linkedCards(allProviders).filter(
     (p) =>
       !settings.hideUnconfigured ||
       p.status !== "not_configured" ||
@@ -915,11 +961,14 @@ export default function App() {
       running(live[p.id]) ||
       Boolean(cheers[p.id]),
   );
+  const originalProviders = visibleProviders.map(
+    (p) => allProviders.find((x) => x.id === p.id) ?? p,
+  );
   const tasks = sessions(visibleProviders, live);
   const working = tasks.filter((t) => t.state === "working").length;
   const waiting = tasks.filter((t) => t.state === "waiting").length;
   const hasUsage = dashboard !== null || Object.keys(partial).length > 0;
-  const windows = quotas(visibleProviders, nowMs);
+  const windows = quotas(originalProviders, nowMs);
   const chosen = focusQuota(windows, highlight);
   const locked = chosen != null && chosen.key === highlight;
   const most = focusQuota(windows, null);
@@ -927,6 +976,7 @@ export default function App() {
   const gate = most ? tone(most.w.usedPercent, settings) : "ok";
   const modeLabel = modeName(mode);
   const selectedView =
+    (view === "pc" && !monitorEnabled) ||
     (view === "cost" && !settings.showServiceApi) ||
     ((view === "activity" || view === "inbox") && !settings.showLiveActivity)
       ? "office"
@@ -1124,6 +1174,16 @@ export default function App() {
                   </button>
                 );
               })}
+              {monitorEnabled && (
+                <SystemButton
+                  {...pc}
+                  compact
+                  onClick={() => {
+                    setView("pc");
+                    void handleToggleCompact();
+                  }}
+                />
+              )}
               {!visibleProviders.length && (
                 <small>{loading ? "조회 중" : "표시할 한도가 없습니다"}</small>
               )}
@@ -1335,6 +1395,10 @@ export default function App() {
                 }
                 key={selectedView}
               >
+                {profileReady &&
+                  (selectedView === "office" || selectedView === "limits") && (
+                    <QuotaNews settings={settings} now={nowMs} />
+                  )}
                 {profileReady && selectedView === "office" && (
                   <Office
                     pending={!hasUsage}
@@ -1366,7 +1430,12 @@ export default function App() {
                     onConnect={() => goSettings("providers")}
                   />
                 )}
-                {selectedView === "inbox" ? (
+                {selectedView === "pc" ? (
+                  <SystemMonitorSection
+                    {...pc}
+                    onClose={() => setView("office")}
+                  />
+                ) : selectedView === "inbox" ? (
                   <ReviewDesk
                     items={items}
                     automated={automated}
@@ -1546,7 +1615,7 @@ export default function App() {
                       <Advisor
                         history={history}
                         settings={settings}
-                        list={visibleProviders}
+                        list={originalProviders}
                         now={nowMs}
                         open={(id) => setExpandedId(id)}
                       />
@@ -1664,6 +1733,15 @@ export default function App() {
                   {footerUpdateLabel ?? "v" + APP_VERSION}
                 </button>
                 <span className="spacer" data-tauri-drag-region />
+                {monitorEnabled && (
+                  <SystemButton
+                    {...pc}
+                    selected={selectedView === "pc"}
+                    onClick={() =>
+                      setView(selectedView === "pc" ? "office" : "pc")
+                    }
+                  />
+                )}
                 <button
                   className="tool"
                   title={copied ? "복사했습니다" : "요약 복사"}

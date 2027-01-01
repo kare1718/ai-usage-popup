@@ -33,7 +33,14 @@ export function quotas(providers: ProviderUsage[], now = Date.now()) {
   return providers.flatMap((p) =>
     p.windows
       .filter((w) => currentLimit(w, now))
-      .map((w) => ({ p, w, key: windowKey(p.id, w) })),
+      .map((w) => ({
+        p,
+        w,
+        key: windowKey(
+          p.source === "Antigravity 통합" ? "antigravity" : p.id,
+          w,
+        ),
+      })),
   );
 }
 export function focusQuota(all: ReturnType<typeof quotas>, key: string | null) {

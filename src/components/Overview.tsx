@@ -88,9 +88,11 @@ export function Overview({
                 ? q.w.label
                 : expired
                   ? "초기화 확인 중"
-                  : p.todayTokens > 0
-                    ? "오늘 " + formatTokens(p.todayTokens) + " 토큰"
-                    : statusLabel[p.status]}
+                  : ["expired", "error", "rate_limited"].includes(p.status)
+                    ? statusLabel[p.status]
+                    : p.todayTokens > 0
+                      ? "오늘 " + formatTokens(p.todayTokens) + " 토큰"
+                      : statusLabel[p.status]}
             </small>
             {q ? (
               <span className={"track " + tone(q.w.usedPercent, s)}>

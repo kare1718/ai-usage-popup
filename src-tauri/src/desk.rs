@@ -516,7 +516,7 @@ fn valid_session(s: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn open(target: &str) -> Result<(), String> {
+pub(crate) fn open(target: &str) -> Result<(), String> {
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(
@@ -547,7 +547,7 @@ fn open(target: &str) -> Result<(), String> {
     }
 }
 #[cfg(not(windows))]
-fn open(_target: &str) -> Result<(), String> {
+pub(crate) fn open(_target: &str) -> Result<(), String> {
     Err("Windows 앱에서만 열 수 있습니다.".into())
 }
 

@@ -111,16 +111,13 @@ pub fn parse_grok_auth_json(raw: &str) -> Option<GrokAuth> {
         .or_else(|| entry.get("expiresAt"))
         .and_then(Value::as_i64);
 
-    let plan_hint = entry
-        .get("auth_mode")
-        .and_then(Value::as_str)
-        .map(|m| {
-            if m.to_lowercase().contains("oidc") || m.to_lowercase().contains("supergrok") {
-                "SuperGrok".to_string()
-            } else {
-                m.to_string()
-            }
-        });
+    let plan_hint = entry.get("auth_mode").and_then(Value::as_str).map(|m| {
+        if m.to_lowercase().contains("oidc") || m.to_lowercase().contains("supergrok") {
+            "SuperGrok".to_string()
+        } else {
+            m.to_string()
+        }
+    });
 
     Some(GrokAuth {
         token,
@@ -166,8 +163,10 @@ fn extract_cent_val(v: &Value) -> Option<f64> {
     if let Some(n) = v.as_f64() {
         return Some(n);
     }
-    v.get("val")
-        .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse::<f64>().ok())))
+    v.get("val").and_then(|x| {
+        x.as_f64()
+            .or_else(|| x.as_str().and_then(|s| s.parse::<f64>().ok()))
+    })
 }
 
 fn format_product_name(raw: &str) -> &str {
@@ -199,7 +198,10 @@ pub fn parse_grok_billing_response(
         .get("currentPeriod")
         .and_then(|p| p.get("start"))
         .or_else(|| config.get("billingPeriodStart"))
-        .or_else(|| json.get("billingCycle").and_then(|c| c.get("billingPeriodStart")))
+        .or_else(|| {
+            json.get("billingCycle")
+                .and_then(|c| c.get("billingPeriodStart"))
+        })
         .and_then(Value::as_str)
         .map(ToString::to_string);
 
@@ -207,14 +209,21 @@ pub fn parse_grok_billing_response(
         .get("currentPeriod")
         .and_then(|p| p.get("end"))
         .or_else(|| config.get("billingPeriodEnd"))
-        .or_else(|| json.get("billingCycle").and_then(|c| c.get("billingPeriodEnd")))
+        .or_else(|| {
+            json.get("billingCycle")
+                .and_then(|c| c.get("billingPeriodEnd"))
+        })
         .and_then(Value::as_str)
         .map(ToString::to_string);
 
     // Infer period label ("주간" / "월간" / "크레딧") from start..end duration when available
     let (window_label, window_minutes) = match (
-        start_iso.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()),
-        end_iso.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()),
+        start_iso
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok()),
+        end_iso
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok()),
     ) {
         (Some(s), Some(e)) if e > s => {
             let days = (e - s).num_hours() as f64 / 24.0;
@@ -223,7 +232,10 @@ pub fn parse_grok_billing_response(
             } else if days >= 25.0 {
                 ("월간 크레딧".to_string(), Some(43_200))
             } else {
-                ("크레딧".to_string(), Some(((e - s).num_minutes().max(60)) as u64))
+                (
+                    "크레딧".to_string(),
+                    Some(((e - s).num_minutes().max(60)) as u64),
+                )
             }
         }
         _ => ("주간 크레딧".to_string(), Some(10_080)),
@@ -232,7 +244,10 @@ pub fn parse_grok_billing_response(
     let mut used_pct = config
         .get("creditUsagePercent")
         .or_else(|| config.get("credit_usage_percent"))
-        .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())));
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+        });
 
     // Fallback 1: onDemandUsed / onDemandCap
     if used_pct.is_none() {
@@ -266,7 +281,7 @@ pub fn parse_grok_billing_response(
     }
 
     let mut windows = Vec::new();
-    if let Some(pct) = used_pct {
+    if let Some(pct) = used_pct.filter(|n| n.is_finite()) {
         windows.push(QuotaWindow {
             label: window_label,
             used_percent: pct.clamp(0.0, 100.0),
@@ -299,7 +314,10 @@ pub fn parse_grok_billing_response(
         }
     }
 
-    if let Some(bal_obj) = config.get("prepaidBalance").or_else(|| config.get("prepaid_balance")) {
+    if let Some(bal_obj) = config
+        .get("prepaidBalance")
+        .or_else(|| config.get("prepaid_balance"))
+    {
         if let Some(cents) = extract_cent_val(bal_obj) {
             if cents >= 0.0 {
                 detail_parts.push(format!("충전 잔액 ${:.2}", cents / 100.0));
@@ -477,10 +495,8 @@ pub fn scan_grok_sessions(grok_dir: &Path) -> GrokLocalStats {
                         }
                         if ts >= today_utc {
                             stats.today_tokens += total;
-                            stats.today_requests += json
-                                .get("turnCount")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(1);
+                            stats.today_requests +=
+                                json.get("turnCount").and_then(Value::as_u64).unwrap_or(1);
                         }
                     }
                 }
@@ -517,11 +533,59 @@ async fn fetch_grok_tier_display(client: &reqwest::Client, token: &str) -> Optio
         .map(ToString::to_string)
 }
 
+// The official CLI refreshes its own session when listing models. This does not
+// start a conversation, launch a browser or give the widget a refresh token.
+async fn renew_grok(dir: &Path) -> Option<GrokAuth> {
+    if !super::renew_due(CACHE_KEY) {
+        return None;
+    }
+    let binary =
+        home_dir()?
+            .join(".grok/bin")
+            .join(if cfg!(windows) { "grok.exe" } else { "grok" });
+    if !binary.is_file() {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        use super::cli::{Cancel, LimitedCommand};
+        let mut cmd = std::process::Command::new(binary);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.arg("models")
+            .current_dir(std::env::temp_dir())
+            .limited(Duration::from_secs(20), &Cancel::default())
+            .ok()?
+            .status
+            .success()
+            .then_some(())
+    })
+    .await
+    .ok()??;
+    discover_grok_auth(dir).filter(|auth| !is_grok_auth_expired(auth))
+}
+
+async fn grok_billing(
+    client: &reqwest::Client,
+    auth: &GrokAuth,
+) -> reqwest::Result<reqwest::Response> {
+    client
+        .get(GROK_BILLING_URL)
+        .bearer_auth(&auth.token)
+        .header("x-xai-token-auth", "xai-grok-cli")
+        .header("Accept", "application/json")
+        .send()
+        .await
+}
+
 pub async fn fetch_grok_usage(
     client: &reqwest::Client,
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
+    auto_reconnect: bool,
 ) -> ProviderUsage {
     if let Some(cached) = cache.get_fresh(CACHE_KEY, min_ttl, force) {
         return cached;
@@ -538,7 +602,7 @@ pub async fn fetch_grok_usage(
 
     let auth = discover_grok_auth(&grok_dir);
 
-    let Some(auth) = auth else {
+    let Some(mut auth) = auth else {
         if local.has_any_logs {
             let usage = local_only_usage(
                 local,
@@ -559,6 +623,11 @@ pub async fn fetch_grok_usage(
         return usage;
     };
 
+    if auto_reconnect && is_grok_auth_expired(&auth) {
+        if let Some(next) = renew_grok(&grok_dir).await {
+            auth = next;
+        }
+    }
     if is_grok_auth_expired(&auth) {
         let usage = ProviderUsage {
             id: "grok".to_string(),
@@ -574,36 +643,48 @@ pub async fn fetch_grok_usage(
             week_cost_usd: (local.week_cost_usd > 0.0).then_some(local.week_cost_usd),
             month_tokens: local.month_tokens,
             month_cost_usd: (local.month_cost_usd > 0.0).then_some(local.month_cost_usd),
-            detail: Some("Grok 토큰이 만료되었습니다. [자동 연결]로 다시 로그인하세요.".to_string()),
+            detail: Some("Grok 인증이 만료됐습니다. 자동 연결에서 로그인한 뒤 다시 조회하세요. 앱에서 한도를 제공하지 않으면 Grok의 /usage로 확인하세요.".to_string()),
             fetched_at: now_iso(),
         };
         cache.put(CACHE_KEY, usage.clone(), None);
         return usage;
     }
 
-    let resp = client
-        .get(GROK_BILLING_URL)
-        .header("Authorization", format!("Bearer {}", auth.token))
-        .header("x-xai-token-auth", "xai-grok-cli")
-        .header("Accept", "application/json")
-        .send()
-        .await;
+    let mut resp = grok_billing(client, &auth).await;
+    if auto_reconnect
+        && resp
+            .as_ref()
+            .is_ok_and(|r| r.status() == reqwest::StatusCode::UNAUTHORIZED)
+    {
+        if let Some(next) = renew_grok(&grok_dir)
+            .await
+            .filter(|next| next.token != auth.token)
+        {
+            auth = next;
+            resp = grok_billing(client, &auth).await;
+        }
+    }
 
-    let usage = match resp {
+    let mut usage = match resp {
         Ok(r) if r.status().is_success() => match r.json::<Value>().await {
             Ok(json) => {
                 let (parsed_plan, windows, detail) = parse_grok_billing_response(&json);
                 let tier = fetch_grok_tier_display(client, &auth.token).await;
                 let plan = tier.or(parsed_plan).or(auth.plan_hint);
+                let detail = if windows.is_empty() {
+                    let mut message="Grok 연결이 확인됐습니다. 현재 계정의 사용률은 Grok에서 /usage로 확인하세요.".to_string();
+                    if let Some(bal) = detail {
+                        message.push_str(&format!(" · {bal}"));
+                    }
+                    Some(message)
+                } else {
+                    detail
+                };
 
                 ProviderUsage {
                     id: "grok".to_string(),
                     name: "Grok".to_string(),
-                    status: if windows.is_empty() {
-                        "local_only".to_string()
-                    } else {
-                        "ok".to_string()
-                    },
+                    status: "ok".to_string(),
                     source: "Grok CLI API".to_string(),
                     plan,
                     windows,
@@ -614,9 +695,8 @@ pub async fn fetch_grok_usage(
                     week_cost_usd: (local.week_cost_usd > 0.0).then_some(local.week_cost_usd),
                     month_tokens: local.month_tokens,
                     month_cost_usd: (local.month_cost_usd > 0.0).then_some(local.month_cost_usd),
-                    detail: detail.or_else(|| {
-                        Some("Grok Build OAuth 실시간 크레딧 조회 기준".to_string())
-                    }),
+                    detail: detail
+                        .or_else(|| Some("Grok Build OAuth 실시간 크레딧 조회 기준".to_string())),
                     fetched_at: now_iso(),
                 }
             }
@@ -641,16 +721,19 @@ pub async fn fetch_grok_usage(
             week_cost_usd: (local.week_cost_usd > 0.0).then_some(local.week_cost_usd),
             month_tokens: local.month_tokens,
             month_cost_usd: (local.month_cost_usd > 0.0).then_some(local.month_cost_usd),
-            detail: Some("인증 만료 또는 팀 계정 제한 — `grok login` 상태를 확인하세요.".to_string()),
+            detail: Some(
+                "인증 만료 또는 팀 계정 제한 — `grok login` 상태를 확인하세요.".to_string(),
+            ),
             fetched_at: now_iso(),
         },
         Ok(r) if r.status().as_u16() == 429 => {
-            let u = local_only_usage(
+            let mut u = local_only_usage(
                 local,
                 auth.plan_hint,
                 "일시 제한",
                 "Grok API 요청 빈도 제한(429) — 잠시 후 자동 재시도합니다.",
             );
+            u.status = "rate_limited".to_string();
             cache.put(CACHE_KEY, u.clone(), Some(600));
             return u;
         }
@@ -658,7 +741,10 @@ pub async fn fetch_grok_usage(
             local,
             auth.plan_hint,
             "로컬 폴백",
-            &format!("Grok API HTTP {} — 로컬 세션 기준 표시", r.status().as_u16()),
+            &format!(
+                "Grok API HTTP {} — 로컬 세션 기준 표시",
+                r.status().as_u16()
+            ),
         ),
         Err(e) => local_only_usage(
             local,
@@ -668,6 +754,9 @@ pub async fn fetch_grok_usage(
         ),
     };
 
+    if usage.status == "local_only" {
+        usage.status = "error".into();
+    }
     cache.put(CACHE_KEY, usage.clone(), None);
     usage
 }
@@ -739,6 +828,15 @@ mod tests {
         assert_eq!(auth.token, "supergrok-tok-123");
         assert_eq!(auth.plan_hint.as_deref(), Some("SuperGrok"));
         assert!(!is_grok_auth_expired(&auth));
+    }
+
+    #[test]
+    fn billing_period_alone_does_not_imply_zero_usage() {
+        let (_, windows, _) = parse_grok_billing_response(&serde_json::json!({
+          "config":{"currentPeriod":{"start":"2027-01-01T00:00:00Z","end":"2027-01-08T00:00:00Z"},
+          "prepaidBalance":{"val":0},"additionalUsageLimit":{"spent":{"val":0}}}
+        }));
+        assert!(windows.is_empty());
     }
 
     #[test]

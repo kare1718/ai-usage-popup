@@ -361,7 +361,16 @@ fn push_window_if_present(
     let Some(w) = obj.filter(|v| v.is_object()) else {
         return;
     };
-    let Some(util) = w.get("utilization").and_then(Value::as_f64) else {
+    let Some(util) = w
+        .get("utilization")
+        .or_else(|| w.get("used_percentage"))
+        .or_else(|| w.get("used_percent"))
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str()?.trim_end_matches('%').parse().ok())
+        })
+        .filter(|n| n.is_finite())
+    else {
         return;
     };
     if require_nonzero && util <= 0.0 {
@@ -376,8 +385,13 @@ fn push_window_if_present(
         resets_at: w
             .get("resets_at")
             .or_else(|| w.get("reset_at"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
+            .and_then(|v| {
+                if let Some(ts) = v.as_i64() {
+                    DateTime::from_timestamp(normalize_epoch_secs(ts), 0).map(|t| t.to_rfc3339())
+                } else {
+                    v.as_str().map(str::to_owned)
+                }
+            }),
         window_minutes,
     });
 }
@@ -447,7 +461,13 @@ pub fn parse_oauth_usage_response(json: &Value) -> Vec<QuotaWindow> {
             } else {
                 continue;
             };
-            push_window_if_present(&mut windows, Some(item), label, Some(10_080), false);
+            push_window_if_present(
+                &mut windows,
+                Some(item),
+                label,
+                Some(if label == "5시간" { 300 } else { 10_080 }),
+                false,
+            );
         }
     }
 
@@ -495,88 +515,67 @@ pub(crate) fn find_claude_cli_path() -> Option<PathBuf> {
     None
 }
 
-/// Safely delegate OAuth token refresh to the user's installed `claude` CLI on explicit click.
+// No chat messages, model prompt, tools or project configuration. LimitedCommand closes stdin.
+fn refresh_cli() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+        let dir = PathBuf::from(root).join("Claude-Data/claude_pzs8sxrjxfjjc/claude-code");
+        let mut candidates: Vec<_> = walkdir::WalkDir::new(dir)
+            .min_depth(3)
+            .max_depth(3)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file() && e.file_name() == "claude.exe")
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.into_path())))
+            .collect();
+        candidates.sort();
+        if let Some((_, bin)) = candidates.pop() {
+            return Some(bin);
+        }
+    }
+    find_claude_cli_path().filter(|p| p.extension().is_some_and(|e| e == "exe"))
+}
+
 pub async fn delegate_claude_cli_refresh(
     cache: &ProviderCache,
     cancel: Cancel,
 ) -> Result<(), String> {
-    let status = tokio::task::spawn_blocking(move || {
-        let cli_args = [
-            "-p",
-            ".",
-            "--model",
-            "haiku",
-            "--max-turns",
-            "1",
-            "--no-session-persistence",
-        ];
-
+    let bin = refresh_cli()
+        .ok_or("Claude Code 실행 파일을 찾지 못했습니다. 로그인 메뉴를 이용하세요.")?;
+    let success = tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(bin);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            if let Some(bin) = find_claude_cli_path() {
-                let is_cmd = bin
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
-                if is_cmd {
-                    let mut args = vec!["/C", bin.to_str().unwrap_or("claude")];
-                    args.extend_from_slice(&cli_args);
-                    std::process::Command::new("cmd")
-                        .args(args)
-                        .current_dir(std::env::temp_dir())
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .limited(Duration::from_secs(25), &cancel)
-                } else {
-                    std::process::Command::new(bin)
-                        .args(cli_args)
-                        .current_dir(std::env::temp_dir())
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .limited(Duration::from_secs(25), &cancel)
-                }
-            } else {
-                let mut args = vec!["/C", "claude"];
-                args.extend_from_slice(&cli_args);
-                std::process::Command::new("cmd")
-                    .args(args)
-                    .current_dir(std::env::temp_dir())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .limited(Duration::from_secs(25), &cancel)
-            }
+            cmd.creation_flags(0x08000000);
         }
-        #[cfg(not(windows))]
-        {
-            let _ = find_claude_cli_path();
-            std::process::Command::new("claude")
-                .args(cli_args)
-                .current_dir(std::env::temp_dir())
-                .limited(Duration::from_secs(25), &cancel)
-        }
+        cmd.args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--tools",
+            "",
+        ])
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+        .current_dir(std::env::temp_dir())
+        .limited(Duration::from_secs(20), &cancel)
+        .is_ok_and(|out| out.status.success())
     })
     .await
-    .map_err(|e| format!("CLI 실행 태스크 오류: {e}"))?
-    .map_err(|e| match e.kind() {
-        std::io::ErrorKind::Interrupted => "갱신을 취소했습니다.".to_owned(),
-        std::io::ErrorKind::TimedOut => {
-            "응답 시간이 초과됐습니다. Claude 로그인 상태를 확인하세요.".to_owned()
-        }
-        _ => format!("Claude CLI 실행 실패 · {e}"),
-    })?;
-
-    cache.invalidate(CACHE_KEY);
-
-    if status.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&status.stderr);
-        let brief: String = stderr.trim().chars().take(120).collect();
-        Err(if brief.is_empty() {
-            "claude CLI 갱신 실패 — 터미널에서 claude /login 상태를 확인하세요.".to_string()
-        } else {
-            format!("claude CLI 갱신 실패: {brief}")
-        })
+    .unwrap_or(false);
+    if !success {
+        return Err("Claude Code 로그인 갱신에 실패했습니다. 다시 로그인하세요.".into());
     }
+    cache.invalidate(CACHE_KEY);
+    Ok(())
 }
 
 pub async fn fetch_claude_usage(
@@ -584,6 +583,8 @@ pub async fn fetch_claude_usage(
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
+    auto_reconnect: bool,
+    progress: Option<&tauri::ipc::Channel<ProviderUsage>>,
 ) -> ProviderUsage {
     if let Some(cached) = cache.get_fresh(CACHE_KEY, min_ttl, force) {
         return cached;
@@ -594,16 +595,70 @@ pub async fn fetch_claude_usage(
     };
 
     let dir_clone = claude_dir.clone();
-    let local = tokio::task::spawn_blocking(move || scan_claude_logs(&dir_clone))
-        .await
-        .unwrap_or_default();
+    let logs = tokio::task::spawn_blocking(move || scan_claude_logs(&dir_clone));
+    let mut usage = fetch_remote(
+        claude_dir,
+        LocalLogStats::default(),
+        client,
+        cache,
+        auto_reconnect,
+    )
+    .await;
+    if let Some(ch) = progress.filter(|_| usage.status == "ok" && !usage.windows.is_empty()) {
+        let _ = ch.send(usage.clone());
+    }
+    let totals = logs.await.unwrap_or_default();
+    if totals.has_any_logs {
+        usage.today_tokens = totals.today_tokens;
+        usage.today_cost_usd = Some(totals.today_cost_usd);
+        usage.today_requests = totals.today_requests;
+        usage.week_tokens = totals.week_tokens;
+        usage.week_cost_usd = Some(totals.week_cost_usd);
+        usage.month_tokens = totals.month_tokens;
+        usage.month_cost_usd = Some(totals.month_cost_usd);
+        if usage.status == "not_configured" {
+            usage.status = "local_only".into();
+            usage.source = "로컬 로그".into();
+        }
+    }
 
+    if let Ok(mut entries) = cache.entries.lock() {
+        if let Some(entry) = entries.get_mut(CACHE_KEY) {
+            if entry.provider.fetched_at == usage.fetched_at {
+                entry.provider = usage.clone();
+            }
+        }
+    }
+    usage
+}
+
+async fn fetch_remote(
+    claude_dir: PathBuf,
+    local: LocalLogStats,
+    client: &reqwest::Client,
+    cache: &ProviderCache,
+    auto_reconnect: bool,
+) -> ProviderUsage {
     let dir_for_creds = claude_dir.clone();
     let creds = tokio::task::spawn_blocking(move || read_freshest_credentials(&dir_for_creds))
         .await
         .ok()
         .flatten();
 
+    let creds = if creds
+        .as_ref()
+        .and_then(|c| c.expires_at)
+        .is_some_and(is_epoch_expired)
+        && auto_reconnect
+        && super::renew_due(CACHE_KEY)
+        && delegate_claude_cli_refresh(cache, Cancel::default())
+            .await
+            .is_ok()
+    {
+        read_freshest_credentials(&claude_dir).or(creds)
+    } else {
+        creds
+    };
     let Some(creds) = creds else {
         let usage = if local.has_any_logs {
             ProviderUsage {
@@ -674,6 +729,11 @@ pub async fn fetch_claude_usage(
         Ok(r) if r.status().is_success() => match r.json::<Value>().await {
             Ok(json) => {
                 let windows = parse_oauth_usage_response(&json);
+                if windows.is_empty() {
+                    let usage=error_with_local(creds.plan,local,"local_only","Claude가 한도 수치를 제공하지 않았습니다. 공식 사용량 화면에서 확인하세요.".into());
+                    cache.put(CACHE_KEY, usage.clone(), None);
+                    return usage;
+                }
                 let usage = ProviderUsage {
                     id: "claude".to_string(),
                     name: "Claude Code".to_string(),
@@ -719,7 +779,7 @@ pub async fn fetch_claude_usage(
                 creds.plan,
                 local,
                 "expired",
-                "인증 만료(401) — [갱신] 버튼을 누르면 5시간·주간 한도가 복구됩니다.".to_string(),
+                "Claude 인증이 만료됐습니다. 로그인 갱신 후에도 한도가 보이지 않으면 다시 로그인하세요.".to_string(),
             );
             cache.put(CACHE_KEY, usage.clone(), None);
             usage
@@ -832,4 +892,16 @@ mod tests {
             Some(json_str)
         );
     }
+}
+
+#[test]
+fn parses_numeric_resets_and_alternate_quota_fields() {
+    let q = parse_oauth_usage_response(
+        &serde_json::json!({"limits":[{"name":"5h","used_percentage":"34.5%","reset_at":1800000000}],"weekly":{"utilization":0}}),
+    );
+    assert_eq!(q.len(), 2);
+    let five = q.iter().find(|q| q.label == "5시간").unwrap();
+    assert_eq!(five.window_minutes, Some(300));
+    assert_eq!(five.used_percent, 34.5);
+    assert!(five.resets_at.is_some());
 }

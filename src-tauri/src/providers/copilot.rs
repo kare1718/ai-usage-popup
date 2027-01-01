@@ -53,14 +53,30 @@ fn discover_copilot_token() -> Option<String> {
     let mut gh_paths: Vec<PathBuf> = Vec::new();
 
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        apps_paths.push(PathBuf::from(&local_app).join("github-copilot").join("apps.json"));
+        apps_paths.push(
+            PathBuf::from(&local_app)
+                .join("github-copilot")
+                .join("apps.json"),
+        );
     }
     if let Ok(app_data) = std::env::var("APPDATA") {
-        apps_paths.push(PathBuf::from(&app_data).join("github-copilot").join("apps.json"));
-        gh_paths.push(PathBuf::from(&app_data).join("GitHub CLI").join("hosts.yml"));
+        apps_paths.push(
+            PathBuf::from(&app_data)
+                .join("github-copilot")
+                .join("apps.json"),
+        );
+        gh_paths.push(
+            PathBuf::from(&app_data)
+                .join("GitHub CLI")
+                .join("hosts.yml"),
+        );
     }
     if let Some(home) = home_dir() {
-        apps_paths.push(home.join(".config").join("github-copilot").join("apps.json"));
+        apps_paths.push(
+            home.join(".config")
+                .join("github-copilot")
+                .join("apps.json"),
+        );
         gh_paths.push(home.join(".config").join("gh").join("hosts.yml"));
     }
 
@@ -88,7 +104,9 @@ fn format_copilot_plan(raw: &str) -> String {
     }
 }
 
-pub fn parse_copilot_user_response(json: &Value) -> (Option<String>, Vec<QuotaWindow>, Option<String>) {
+pub fn parse_copilot_user_response(
+    json: &Value,
+) -> (Option<String>, Vec<QuotaWindow>, Option<String>) {
     let plan = json
         .get("copilot_plan")
         .or_else(|| json.get("access_type_sku"))
@@ -111,45 +129,39 @@ pub fn parse_copilot_user_response(json: &Value) -> (Option<String>, Vec<QuotaWi
     let mut detail_parts = Vec::new();
 
     if let Some(snaps) = json.get("quota_snapshots").and_then(Value::as_object) {
-        if let Some(prem) = snaps.get("premium_interactions").filter(|v| v.is_object()) {
-            let unlimited = prem
-                .get("unlimited")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if !unlimited {
-                if let Some(pct_rem) = prem.get("percent_remaining").and_then(Value::as_f64) {
-                    let used = (100.0 - pct_rem.clamp(0.0, 100.0)).clamp(0.0, 100.0);
-                    windows.push(QuotaWindow {
-                        label: "프리미엄(월간)".to_string(),
-                        used_percent: used,
-                        resets_at: reset_date.clone(),
-                        window_minutes: Some(43_200),
-                    });
-                    if let (Some(rem), Some(ent)) = (
-                        prem.get("remaining").and_then(Value::as_i64),
-                        prem.get("entitlement").and_then(Value::as_i64),
-                    ) {
-                        detail_parts.push(format!("프리미엄 잔여 {rem}/{ent}"));
-                    }
-                }
+        for (key, label) in [
+            ("premium_interactions", "프리미엄"),
+            ("chat", "채팅"),
+            ("completions", "코드 완성"),
+        ] {
+            let Some(bucket) = snaps.get(key) else {
+                continue;
+            };
+            // An unavailable bucket can be 0/0 and 0% remaining. It is not exhausted.
+            if bucket["unlimited"] == true
+                || bucket["entitlement"].as_f64().is_some_and(|n| n <= 0.0)
+                || (bucket["has_quota"] == false
+                    && !bucket["entitlement"].as_f64().is_some_and(|n| n > 0.0))
+            {
+                continue;
             }
-        }
-
-        if let Some(chat) = snaps.get("chat").filter(|v| v.is_object()) {
-            let unlimited = chat
-                .get("unlimited")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if !unlimited {
-                if let Some(pct_rem) = chat.get("percent_remaining").and_then(Value::as_f64) {
-                    let used = (100.0 - pct_rem.clamp(0.0, 100.0)).clamp(0.0, 100.0);
-                    windows.push(QuotaWindow {
-                        label: "채팅(월간)".to_string(),
-                        used_percent: used,
-                        resets_at: reset_date.clone(),
-                        window_minutes: Some(43_200),
-                    });
-                }
+            let Some(rem_pct) = bucket["percent_remaining"].as_f64() else {
+                continue;
+            };
+            windows.push(QuotaWindow {
+                label: format!("{label}(월간)"),
+                used_percent: 100.0 - rem_pct.clamp(0.0, 100.0),
+                resets_at: bucket["quota_reset_at"]
+                    .as_str()
+                    .filter(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok())
+                    .map(str::to_owned)
+                    .or_else(|| reset_date.clone()),
+                window_minutes: Some(43_200),
+            });
+            if let (Some(rem), Some(ent)) =
+                (bucket["remaining"].as_i64(), bucket["entitlement"].as_i64())
+            {
+                detail_parts.push(format!("{label} 잔여 {rem}/{ent}"));
             }
         }
     }
@@ -162,17 +174,82 @@ pub fn parse_copilot_user_response(json: &Value) -> (Option<String>, Vec<QuotaWi
     (plan, windows, detail)
 }
 
+fn copilot_usage(json: &Value, source: &str) -> ProviderUsage {
+    let (plan, windows, detail) = parse_copilot_user_response(json);
+    ProviderUsage {
+        id: "copilot".to_string(),
+        name: "GitHub Copilot".to_string(),
+        status: if windows.is_empty() {
+            "local_only".to_string()
+        } else {
+            "ok".to_string()
+        },
+        source: source.to_string(),
+        plan,
+        windows,
+        today_tokens: 0,
+        today_cost_usd: None,
+        today_requests: 0,
+        week_tokens: 0,
+        week_cost_usd: None,
+        month_tokens: 0,
+        month_cost_usd: None,
+        detail: detail.or_else(|| Some("무제한 플랜 또는 할당량 정보 없음".to_string())),
+        fetched_at: now_iso(),
+    }
+}
+
+// GitHub CLI may keep its login exclusively in the OS credential store.
+// Ask gh for quota fields, never export its token or store its account response.
+fn gh_quota() -> Option<ProviderUsage> {
+    use super::cli::{Cancel, LimitedCommand};
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let bin = PathBuf::from(std::env::var_os("ProgramFiles")?).join("GitHub CLI/gh.exe");
+        let mut cmd = std::process::Command::new(bin);
+        cmd.creation_flags(0x08000000);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = std::process::Command::new("gh");
+    let out = cmd
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            "/copilot_internal/user",
+            "--jq",
+            "{copilot_plan,quota_snapshots,quota_reset_date_utc,quota_reset_date}",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .limited(Duration::from_secs(9), &Cancel::default())
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let json: Value = serde_json::from_slice(&out.stdout).ok()?;
+    json.get("quota_snapshots")?.as_object()?;
+    Some(copilot_usage(&json, "GitHub CLI"))
+}
+
 pub async fn fetch_copilot_usage(
     client: &reqwest::Client,
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
+    auto_reconnect: bool,
 ) -> ProviderUsage {
     if let Some(cached) = cache.get_fresh(CACHE_KEY, min_ttl, force) {
         return cached;
     }
 
     let Some(token) = discover_copilot_token() else {
+        if let Ok(Some(usage)) = tokio::task::spawn_blocking(gh_quota).await {
+            cache.put(CACHE_KEY, usage.clone(), None);
+            return usage;
+        }
         let usage = ProviderUsage {
             id: "copilot".to_string(),
             name: "GitHub Copilot".to_string(),
@@ -206,49 +283,41 @@ pub async fn fetch_copilot_usage(
 
     let usage = match resp {
         Ok(r) if r.status().is_success() => match r.json::<Value>().await {
-            Ok(json) => {
-                let (plan, windows, detail) = parse_copilot_user_response(&json);
-                ProviderUsage {
-                    id: "copilot".to_string(),
-                    name: "GitHub Copilot".to_string(),
-                    status: if windows.is_empty() {
-                        "local_only".to_string()
-                    } else {
-                        "ok".to_string()
-                    },
-                    source: "Copilot API".to_string(),
-                    plan,
-                    windows,
-                    today_tokens: 0,
-                    today_cost_usd: None,
-                    today_requests: 0,
-                    week_tokens: 0,
-                    week_cost_usd: None,
-                    month_tokens: 0,
-                    month_cost_usd: None,
-                    detail: detail.or_else(|| Some("무제한 플랜 또는 할당량 정보 없음".to_string())),
-                    fetched_at: now_iso(),
-                }
-            }
+            Ok(json) => copilot_usage(&json, "Copilot API"),
             Err(e) => error_usage(format!("응답 파싱 실패: {e}")),
         },
-        Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => ProviderUsage {
-            id: "copilot".to_string(),
-            name: "GitHub Copilot".to_string(),
-            status: "not_configured".to_string(),
-            source: "미구독/만료".to_string(),
-            plan: None,
-            windows: vec![],
-            today_tokens: 0,
-            today_cost_usd: None,
-            today_requests: 0,
-            week_tokens: 0,
-            week_cost_usd: None,
-            month_tokens: 0,
-            month_cost_usd: None,
-            detail: Some("Copilot 구독 없음 또는 토큰 권한 부족".to_string()),
-            fetched_at: now_iso(),
-        },
+        Ok(r) if r.status().as_u16() == 429 => {
+            let mut usage =
+                error_usage("GitHub 조회 제한 중입니다. 10분 뒤 다시 확인합니다.".into());
+            usage.status = "rate_limited".into();
+            cache.put(CACHE_KEY, usage.clone(), Some(600));
+            return usage;
+        }
+        Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
+            if auto_reconnect {
+                if let Ok(Some(usage)) = tokio::task::spawn_blocking(gh_quota).await {
+                    cache.put(CACHE_KEY, usage.clone(), None);
+                    return usage;
+                }
+            }
+            ProviderUsage {
+                id: "copilot".to_string(),
+                name: "GitHub Copilot".to_string(),
+                status: "not_configured".to_string(),
+                source: "미구독/만료".to_string(),
+                plan: None,
+                windows: vec![],
+                today_tokens: 0,
+                today_cost_usd: None,
+                today_requests: 0,
+                week_tokens: 0,
+                week_cost_usd: None,
+                month_tokens: 0,
+                month_cost_usd: None,
+                detail: Some("Copilot 구독 없음 또는 토큰 권한 부족".to_string()),
+                fetched_at: now_iso(),
+            }
+        }
         Ok(r) => error_usage(format!("HTTP {} 응답", r.status().as_u16())),
         Err(e) => error_usage(format!("네트워크 오류: {e}")),
     };
@@ -306,4 +375,15 @@ mod tests {
         assert!((windows[0].used_percent - 30.0).abs() < 0.01);
         assert_eq!(detail.as_deref(), Some("프리미엄 잔여 210/300"));
     }
+}
+
+#[test]
+fn unavailable_copilot_premium_is_not_exhaustion() {
+    let (_, q, _) = parse_copilot_user_response(&serde_json::json!({"quota_snapshots":{
+ "premium_interactions":{"entitlement":0,"has_quota":false,"percent_remaining":0},
+ "chat":{"entitlement":200,"has_quota":true,"percent_remaining":100},
+ "completions":{"entitlement":2000,"has_quota":false,"percent_remaining":0}}}));
+    assert_eq!(q.len(), 2);
+    assert_eq!(q[0].used_percent, 0.0);
+    assert_eq!(q[1].used_percent, 100.0);
 }

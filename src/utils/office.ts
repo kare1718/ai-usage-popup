@@ -104,3 +104,26 @@ export const pendingProviders: ProviderUsage[] = providers.map(
     fetchedAt: "",
   }),
 );
+
+// Display the Gemini portion of the shared allowance in both cards. Totals,
+// pinned limits, history and notifications still use the original source.
+export function linkedCards(list: ProviderUsage[]): ProviderUsage[] {
+  const ag = list.find((p) => p.id === "antigravity");
+  return list.map((p) => {
+    if (
+      p.id !== "gemini" ||
+      p.source !== "Antigravity 통합" ||
+      p.windows.length
+    )
+      return p;
+    const windows = (ag?.windows ?? []).filter((w) => /gemini/i.test(w.label));
+    return {
+      ...p,
+      status: "local_only" as const,
+      windows,
+      detail: windows.length
+        ? "둥실이의 Gemini 한도와 같은 수치입니다. 중복 집계하지 않습니다."
+        : "이 계정의 한도는 Antigravity에서 관리합니다. 둥실이에서 사용량을 조회하세요.",
+    };
+  });
+}

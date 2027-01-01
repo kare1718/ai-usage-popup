@@ -125,7 +125,9 @@ export interface AppSettings {
   characterMotion: "system" | "on" | "off";
   nicknames?: Record<string, string>;
   autoUpdate: boolean;
+  autoReconnect: boolean;
   showLiveActivity: boolean;
+  showSystemMonitor: boolean;
   notifyTaskComplete: boolean;
   notificationTitles: boolean;
   hideUnconfigured: boolean;
@@ -135,7 +137,7 @@ export interface AppSettings {
   serviceApiConfig: ServiceApiConfig;
 }
 
-export const APP_VERSION = "1.0.2";
+export const APP_VERSION = "1.0.3";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -158,7 +160,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   characterMotion: "system",
   nicknames: {},
   autoUpdate: true,
+  autoReconnect: true,
   showLiveActivity: true,
+  showSystemMonitor: true,
   notifyTaskComplete: true,
   notificationTitles: true,
   hideUnconfigured: false,
@@ -375,4 +379,31 @@ export function createPreviewDashboard(): UsageDashboard {
       fetchedAt: now.toISOString(),
     },
   };
+}
+
+export interface ProcessUsageItem {
+  key: string;
+  displayName: string;
+  rawName: string;
+  processCount: number;
+  cpuPercent: number;
+  memoryBytes: number;
+  memoryPercent: number;
+  isAiAssistant: boolean;
+  isSelf: boolean;
+}
+
+export interface SystemResourceSnapshot {
+  cpuPercent: number;
+  logicalCores: number;
+  memoryUsedBytes: number;
+  memoryTotalBytes: number;
+  memoryPercent: number;
+  totalProcesses: number;
+  aiCpuPercent: number;
+  aiMemoryBytes: number;
+  topCpuProcesses: ProcessUsageItem[];
+  topMemProcesses: ProcessUsageItem[];
+  aiProcesses: ProcessUsageItem[];
+  sampledAt: string;
 }

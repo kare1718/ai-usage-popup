@@ -34,10 +34,10 @@ export function getCliQuickGuide(
       };
     case "grok":
       return status === "expired"
-        ? { step: "Grok 토큰 재로그인", command: "grok login" }
+        ? { step: "Grok 다시 로그인", command: "grok login --oauth" }
         : {
-            step: "Grok Build CLI 설치 후 grok login",
-            command: "irm https://x.ai/cli/install.ps1 | iex",
+            step: "Grok Build CLI에서 브라우저로 로그인",
+            command: "grok login --oauth",
           };
     case "copilot":
       return {

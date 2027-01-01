@@ -8,14 +8,11 @@ use walkdir::WalkDir;
 
 use crate::models::{ProviderUsage, QuotaWindow};
 use crate::providers::{
-    estimate_token_cost_usd, home_dir, is_epoch_expired, now_iso, start_of_today_utc,
-    ProviderCache,
+    estimate_token_cost_usd, home_dir, is_epoch_expired, now_iso, start_of_today_utc, ProviderCache,
 };
 
-const LOAD_CODE_ASSIST_URL: &str =
-    "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
-const RETRIEVE_QUOTA_URL: &str =
-    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
+const LOAD_CODE_ASSIST_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+const RETRIEVE_QUOTA_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
 const CACHE_KEY: &str = "gemini";
 
 #[derive(Debug, Default)]
@@ -105,8 +102,7 @@ pub fn parse_load_code_assist(json: &Value) -> (Option<String>, Option<String>, 
                     .is_some_and(|c| c == "UNSUPPORTED_CLIENT")
             })
         });
-    let consumer_migrated =
-        has_unsupported && paid_name.is_none() && current_id != "standard-tier";
+    let consumer_migrated = has_unsupported && paid_name.is_none() && current_id != "standard-tier";
 
     (project, plan, consumer_migrated)
 }
@@ -177,6 +173,47 @@ pub fn parse_retrieve_user_quota_response(json: &Value) -> Vec<QuotaWindow> {
         });
     }
     windows
+}
+
+// Gemini CLI writes both JSON objects and append-only JSONL chats.
+pub(super) fn gemini_chat(raw: &str) -> Option<Value> {
+    if let Ok(doc) = serde_json::from_str::<Value>(raw) {
+        return Some(doc);
+    }
+    let mut lines = raw
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok());
+    let mut head = lines.next()?;
+    head.get("sessionId")?.as_str()?;
+    let mut messages = vec![];
+    let mut ids = std::collections::HashMap::new();
+    for line in lines {
+        if !line.get("type").is_some_and(Value::is_string) {
+            continue;
+        }
+        if let Some(id) = line.get("id").and_then(Value::as_str) {
+            let i = *ids.entry(id.to_string()).or_insert(messages.len());
+            if i < messages.len() {
+                messages[i] = line;
+                continue;
+            }
+        }
+        messages.push(line);
+    }
+    head["messages"] = Value::Array(messages);
+    Some(head)
+}
+
+#[test]
+fn jsonl_updates_replace_repeated_messages() {
+    let s = r#"{"sessionId":"s"}
+{"type":"user","content":"test"}
+{"id":"a","type":"gemini","tokens":{"input":12}}
+{"id":"a","type":"gemini","tokens":{"input":20}}
+{"type":"incomplete"#;
+    let doc = gemini_chat(s).unwrap();
+    assert_eq!(doc["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["messages"][1]["tokens"]["input"], 20);
 }
 
 pub fn parse_gemini_chat_json(
@@ -286,7 +323,10 @@ pub fn scan_gemini_sessions(base_dir: &Path) -> GeminiLocalStats {
             continue;
         }
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        if !matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("json" | "jsonl")
+        ) {
             continue;
         }
         let in_chats = path
@@ -308,7 +348,7 @@ pub fn scan_gemini_sessions(base_dir: &Path) -> GeminiLocalStats {
         let Ok(raw) = fs::read_to_string(path) else {
             continue;
         };
-        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+        let Some(json) = gemini_chat(&raw) else {
             continue;
         };
         parse_gemini_chat_json(&json, today_utc, week_cutoff, month_cutoff, &mut stats);
@@ -322,6 +362,7 @@ pub async fn fetch_gemini_usage(
     cache: &ProviderCache,
     min_ttl: Duration,
     force: bool,
+    auto_reconnect: bool,
 ) -> ProviderUsage {
     if let Some(cached) = cache.get_fresh(CACHE_KEY, min_ttl, force) {
         return cached;
@@ -346,6 +387,29 @@ pub async fn fetch_gemini_usage(
     }
 
     // Try live Gemini CLI OAuth quota API if `~/.gemini/oauth_creds.json` exists and is unexpired
+    #[cfg(windows)]
+    if read_gemini_oauth_creds(&base_dir)
+        .and_then(|c| c.expiry_date)
+        .is_some_and(is_epoch_expired)
+        && auto_reconnect
+        && super::renew_due("gemini")
+    {
+        let _ = tokio::task::spawn_blocking(|| {
+            use super::cli::{Cancel, LimitedCommand};
+            use std::os::windows::process::CommandExt;
+            let cli = PathBuf::from(std::env::var_os("APPDATA")?).join("npm/gemini.cmd");
+            if !cli.is_file() {
+                return None;
+            }
+            std::process::Command::new(cli)
+                .arg("--list-sessions")
+                .creation_flags(0x08000000)
+                .current_dir(std::env::temp_dir())
+                .limited(Duration::from_secs(25), &Cancel::default())
+                .ok()
+        })
+        .await;
+    }
     if let Some(creds) = read_gemini_oauth_creds(&base_dir) {
         let expired = creds.expiry_date.is_some_and(is_epoch_expired);
         if !expired {
@@ -444,7 +508,7 @@ pub async fn fetch_gemini_usage(
                     return u;
                 }
             }
-        } else if stats.has_any_logs {
+        } else {
             let u = ProviderUsage {
                 id: "gemini".to_string(),
                 name: "Gemini".to_string(),
@@ -459,7 +523,10 @@ pub async fn fetch_gemini_usage(
                 week_cost_usd: Some(stats.week_cost_usd),
                 month_tokens: stats.month_tokens,
                 month_cost_usd: Some(stats.month_cost_usd),
-                detail: Some("Gemini OAuth 토큰 만료 — 터미널에서 `gemini` 실행 시 자동 갱신됩니다.".to_string()),
+                detail: Some(
+                    "Gemini OAuth 토큰 만료 — 터미널에서 `gemini` 실행 시 자동 갱신됩니다."
+                        .to_string(),
+                ),
                 fetched_at: now_iso(),
             };
             cache.put(CACHE_KEY, u.clone(), None);
@@ -496,7 +563,10 @@ pub async fn fetch_gemini_usage(
         detail: if stats.has_any_logs {
             Some("~/.gemini/tmp 로컬 세션 집계 기준".to_string())
         } else {
-            Some("연결됨 — 최근 30일 로컬 세션 기록 없음 (개인 계정은 Antigravity 카드 확인)".to_string())
+            Some(
+                "연결됨 — 최근 30일 로컬 세션 기록 없음 (개인 계정은 Antigravity 카드 확인)"
+                    .to_string(),
+            )
         },
         fetched_at: now_iso(),
     };

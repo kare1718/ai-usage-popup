@@ -8,6 +8,7 @@ pub mod gemini;
 pub mod grok;
 mod log_index;
 pub mod service_api;
+pub mod system_monitor;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ use crate::models::{AppSettings, ProviderUsage, UsageDashboard};
 
 #[derive(Debug, Clone)]
 pub struct CachedRemote {
+    pub failures: u32,
     pub fetched_at: Instant,
     pub backoff_until: Option<Instant>,
     pub provider: ProviderUsage,
@@ -59,6 +61,11 @@ impl ProviderCache {
             min_ttl
         };
 
+        let effective_ttl = if force || entry.backoff_until.is_some() {
+            effective_ttl
+        } else {
+            effective_ttl.max(crate::reconnect::retry_delay(entry.failures))
+        };
         if now.duration_since(entry.fetched_at) < effective_ttl {
             return Some(entry.provider.clone());
         }
@@ -68,9 +75,15 @@ impl ProviderCache {
     pub fn put(&self, key: &str, provider: ProviderUsage, backoff_secs: Option<u64>) {
         if let Ok(mut guard) = self.entries.lock() {
             let now = Instant::now();
+            let failures = if crate::reconnect::failed(&provider) {
+                guard.get(key).map_or(1, |e| e.failures.saturating_add(1))
+            } else {
+                0
+            };
             guard.insert(
                 key.to_string(),
                 CachedRemote {
+                    failures,
                     fetched_at: now,
                     backoff_until: backoff_secs.map(|s| now + Duration::from_secs(s)),
                     provider,
@@ -203,7 +216,17 @@ pub async fn fetch_dashboard(
 
     let claude_fut = async {
         if settings.enabled_providers.claude {
-            report(claude::fetch_claude_usage(client, cache, min_ttl, force).await)
+            report(
+                claude::fetch_claude_usage(
+                    client,
+                    cache,
+                    min_ttl,
+                    force,
+                    settings.auto_reconnect,
+                    progress,
+                )
+                .await,
+            )
         } else {
             None
         }
@@ -211,7 +234,7 @@ pub async fn fetch_dashboard(
 
     let codex_fut = async {
         if settings.enabled_providers.codex {
-            report(codex::fetch_codex_usage(client, cache, min_ttl, force).await)
+            report(codex::fetch_codex_usage(client, cache, min_ttl, force, progress).await)
         } else {
             None
         }
@@ -219,7 +242,15 @@ pub async fn fetch_dashboard(
 
     let antigravity_fut = async {
         if settings.enabled_providers.antigravity {
-            report(antigravity::fetch_antigravity_usage(cache, min_ttl, force).await)
+            report(
+                antigravity::fetch_antigravity_usage(
+                    cache,
+                    min_ttl,
+                    force,
+                    settings.auto_reconnect,
+                )
+                .await,
+            )
         } else {
             None
         }
@@ -227,7 +258,10 @@ pub async fn fetch_dashboard(
 
     let gemini_fut = async {
         if settings.enabled_providers.gemini {
-            report(gemini::fetch_gemini_usage(client, cache, min_ttl, force).await)
+            report(
+                gemini::fetch_gemini_usage(client, cache, min_ttl, force, settings.auto_reconnect)
+                    .await,
+            )
         } else {
             None
         }
@@ -235,7 +269,10 @@ pub async fn fetch_dashboard(
 
     let grok_fut = async {
         if settings.enabled_providers.grok {
-            report(grok::fetch_grok_usage(client, cache, min_ttl, force).await)
+            report(
+                grok::fetch_grok_usage(client, cache, min_ttl, force, settings.auto_reconnect)
+                    .await,
+            )
         } else {
             None
         }
@@ -243,7 +280,16 @@ pub async fn fetch_dashboard(
 
     let copilot_fut = async {
         if settings.enabled_providers.copilot {
-            report(copilot::fetch_copilot_usage(client, cache, min_ttl, force).await)
+            report(
+                copilot::fetch_copilot_usage(
+                    client,
+                    cache,
+                    min_ttl,
+                    force,
+                    settings.auto_reconnect,
+                )
+                .await,
+            )
         } else {
             None
         }
@@ -378,4 +424,76 @@ mod local_regressions {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "live installed providers, read-only quota and activity checks"]
+fn office_connection_test() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let settings = AppSettings {
+            show_service_api: false,
+            ..AppSettings::default()
+        };
+        let dashboard = fetch_dashboard(
+            &build_http_client(),
+            &ProviderCache::default(),
+            &settings,
+            false,
+            None,
+        )
+        .await;
+        for item in dashboard.providers {
+            println!(
+                "SIGNAL {} {} {} {} {}",
+                item.id,
+                item.status,
+                item.source,
+                item.windows.len(),
+                item.windows
+                    .iter()
+                    .filter(|w| w
+                        .resets_at
+                        .as_ref()
+                        .is_none_or(|t| chrono::DateTime::parse_from_rfc3339(t)
+                            .is_ok_and(|v| v > Utc::now())))
+                    .count()
+            );
+        }
+        let active = activity::scan_all_live_activities(
+            &settings.enabled_providers,
+            &mut crate::desk::Batch::default(),
+        );
+        for act in active.values() {
+            println!(
+                "TASK {} {} {} teams={}",
+                act.provider_id,
+                act.state,
+                act.sessions.len(),
+                act.sessions
+                    .iter()
+                    .filter(|s| s.session_name.starts_with("협업 "))
+                    .count()
+            );
+        }
+    });
+}
+
+fn renew_due(id: &'static str) -> bool {
+    static LAST: std::sync::LazyLock<Mutex<HashMap<&'static str, Instant>>> =
+        std::sync::LazyLock::new(Default::default);
+    let Ok(mut last) = LAST.lock() else {
+        return false;
+    };
+    if last
+        .get(id)
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(900))
+    {
+        return false;
+    }
+    last.insert(id, Instant::now());
+    true
 }

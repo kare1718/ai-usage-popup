@@ -278,3 +278,26 @@ test("inbox sorts questions first and separates yesterday from today", () => {
   assert(!directSession("codex:fake"));
   assert(directSession("codex:00000000-0000-0000-0000-000000000001"));
 });
+
+test("Gemini shares only the Gemini buckets reported by Antigravity", async () => {
+  const { linkedCards } = await import("../src/utils/office.ts");
+  const src = [
+    { id: "gemini", source: "Antigravity 통합", windows: [] },
+    {
+      id: "antigravity",
+      windows: [
+        { label: "Gemini 주간", usedPercent: 15 },
+        { label: "Claude", usedPercent: 30 },
+      ],
+    },
+  ];
+  const [g] = linkedCards(src);
+  assert.equal(g.windows.length, 1);
+  assert.equal(g.windows[0].usedPercent, 15);
+  assert.equal(src[0].windows.length, 0);
+  assert.equal(
+    linkedCards([{ ...src[0], source: "Gemini API" }, src[1]])[0].windows
+      .length,
+    0,
+  );
+});

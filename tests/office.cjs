@@ -39,6 +39,8 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
             events = {};
           window.records = [];
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+          window.connectionUpdate = (provider) =>
+            events["connection:updated"]?.({ payload: provider });
           window.finishJob = (id) =>
             events["activity:completed"]?.({
               payload: {
@@ -60,6 +62,18 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
                 await new Promise((r) => setTimeout(r, delay));
                 return s;
               }
+              if (cmd === "quota_news")
+                return {
+                  checked: ["claude", "codex"],
+                  posts: [
+                    {
+                      provider: "claude",
+                      url: "https://support.claude.com/en/articles/17007452-what-is-a-limit-reset",
+                      title: "Claude 보관 리셋권 사용 조건",
+                    },
+                  ],
+                };
+              if (cmd === "fetch_system_resources") return null;
               if (cmd === "fetch_all_usage") {
                 if (delay === 77) {
                   cb[args.progress.id]({
@@ -140,9 +154,18 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
           })
         : Promise.resolve();
     let p = await pageFor(
-      { showLiveActivity: false, notifyTaskComplete: false },
+      {
+        showLiveActivity: false,
+        notifyTaskComplete: false,
+        showSystemMonitor: false,
+      },
       undefined,
       260,
+    );
+    assert.equal(await p.locator(".pc-quick").count(), 0);
+    assert.equal(
+      await p.evaluate(() => records.includes("fetch_system_resources")),
+      false,
     );
     results.bothOff = await p.evaluate(() => ({
       initialActivityScans: records.filter((x) => x === "fetch_live_activities")
@@ -151,6 +174,42 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
         b.innerText.includes("작업"),
       ),
     }));
+    await p.close();
+    const dropped = createPreviewDashboard();
+    const g = dropped.providers.find((x) => x.id === "grok");
+    Object.assign(g, {
+      status: "expired",
+      windows: [],
+      todayTokens: 0,
+      source: "토큰 만료",
+    });
+    const recovered = {
+      ...g,
+      status: "ok",
+      source: "Grok CLI API",
+      fetchedAt: new Date(Date.now() + 5000).toISOString(),
+    };
+    p = await pageFor({ autoReconnect: true }, dropped);
+    const grokCard = p.locator('[data-limit="grok"]');
+    assert.match(await grokCard.innerText(), /로그인 만료/);
+    await p.evaluate((arg) => window.connectionUpdate(arg), recovered);
+    await grokCard.getByText("연결됨").waitFor();
+    await p.evaluate((arg) => window.connectionUpdate(arg), g);
+    assert.match(await grokCard.innerText(), /연결됨/);
+    await grokCard.click();
+    await p.getByText("Grok 연결됨 · 사용률 미제공").waitFor();
+    assert.equal(await p.locator(".provider.grok .limit").count(), 0);
+    assert.equal(
+      await p.locator(".provider.grok").getByText("설치·로그인 열기").count(),
+      0,
+    );
+    await p.close();
+    p = await pageFor({ autoReconnect: false }, dropped);
+    await p.evaluate((arg) => window.connectionUpdate(arg), recovered);
+    assert.match(
+      await p.locator('[data-limit="grok"]').innerText(),
+      /로그인 만료/,
+    );
     await p.close();
     p = await pageFor({
       enabledProviders: { ...DEFAULT_SETTINGS.enabledProviders, codex: false },
@@ -163,6 +222,10 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
       banner: await p.locator(".banner").allInnerTexts(),
     };
     await snap(p, "disabled");
+    await p.locator(".quota-news>button").click();
+    await p.getByText(/Claude 보관 리셋권 사용 조건/).waitFor();
+    await p.locator(".news-status button").click();
+    await p.locator(".quota-news>button").click();
     await p.close();
     let data = createPreviewDashboard();
     data.providers.forEach((x) => {
@@ -372,6 +435,19 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
       await sample.locator(".advisor-content").innerText(),
       /소진 예상/,
     );
+    await sample.locator(".pc-quick").click();
+    const pc = sample.locator(".pc-panel");
+    await pc.locator(".pc-row").first().waitFor();
+    await pc.getByText("AI만", { exact: true }).click();
+    assert.ok((await pc.locator(".pc-row").count()) > 0);
+    assert.match(await pc.innerText(), /강인T 조교실/);
+    await pc.locator(".pc-sort button").last().click();
+    assert.equal(
+      await pc.locator(".pc-sort button").last().getAttribute("aria-pressed"),
+      "true",
+    );
+    await pc.getByTitle("사무실로 돌아가기").click();
+    assert.equal(await sample.locator(".seat.codex").count(), 1);
     await sample.close();
     assert.deepEqual(errors, []);
     console.log("Office interaction and provider state checks passed.");

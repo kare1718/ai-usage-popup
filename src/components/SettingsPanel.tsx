@@ -486,6 +486,11 @@ export function SettingsPanel({
                 </small>
               </div>
             )}
+            {flag(
+              "showSystemMonitor",
+              "PC의 CPU·메모리 사용량 표시",
+              "이 PC에서만 3초마다 확인합니다. 창을 숨기면 측정을 쉽니다.",
+            )}
             {flag("showLiveActivity", "작업 현황과 세션 제목 표시")}
             <h3>창 위치</h3>
             {flag("alwaysOnTop", "항상 위에 고정")}
@@ -548,6 +553,11 @@ export function SettingsPanel({
         )}
         {tab === "providers" && (
           <>
+            {flag(
+              "autoReconnect",
+              "연결 끊김 자동 복구",
+              "15초마다 연결 상태를 살피고, 끊긴 조교만 30초부터 최대 5분 간격으로 다시 확인합니다. 로그인이 필요할 때는 직접 연결해 주세요.",
+            )}
             {flag("hideUnconfigured", "미연결 서비스 숨기기")}
             <h3>조교 이름과 연결</h3>
             {providers.map(([id, name, desc]) => (
