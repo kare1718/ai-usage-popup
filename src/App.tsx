@@ -941,7 +941,7 @@ export default function App() {
         ] !== false,
     );
   const live = settings.showLiveActivity ? activities : {};
-  const { items, automated, update } = useInbox(
+  const { items, automated, update, bulk, lastBulk } = useInbox(
     settings,
     profileReady,
     setErrorMsg,
@@ -1440,6 +1440,8 @@ export default function App() {
                     items={items}
                     automated={automated}
                     update={update}
+                    bulk={bulk}
+                    lastBulk={lastBulk}
                     now={nowMs}
                     settings={settings}
                   />

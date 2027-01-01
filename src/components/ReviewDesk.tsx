@@ -113,7 +113,20 @@ export function ReviewDesk({
   now,
   update,
   automated,
-}: { update: Move; automated: Slip[] } & Props) {
+  bulk,
+  lastBulk,
+}: {
+  update: Move;
+  automated: Slip[];
+  bulk: (keys: string[], undo?: boolean) => Promise<void>;
+  lastBulk: string[];
+} & Props) {
+  const [selection, selectBulk] = useState<Slip[] | null>(null);
+  const [withQuestions, includeQuestions] = useState(true);
+  const frozenQuestions = selection?.filter((r) => r.question).length ?? 0;
+  const picked =
+    selection?.filter((r) => withQuestions || !r.question).map((r) => r.key) ??
+    [];
   const [filter, setFilter] = useState<Decision>("pending");
   const [editing, edit] = useState("");
   const [draft, change] = useState("");
@@ -168,6 +181,24 @@ export function ReviewDesk({
       setBusy(false);
     }
   }
+  async function applyBulk(restore = false) {
+    if (busy || !leaveEditor()) return;
+    const keys = restore ? lastBulk : picked;
+    if (!keys.length) return;
+    setBusy(true);
+    try {
+      await bulk(keys, restore);
+      setUndo(null);
+      selectBulk(null);
+      setMessage(restore ? keys.length + "건을 미확인으로 되돌렸어요." : "");
+      top();
+    } catch (e) {
+      selectBulk(null);
+      say(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   function leaveEditor() {
     const original = items.find((i) => i.key === editing);
     if (original && draft !== original.note) {
@@ -193,14 +224,33 @@ export function ReviewDesk({
               : "작업별로 처리 상태를 바꿀 수 있어요."}
           </small>
         </div>
+        {filter === "pending" && !selection && (
+          <button
+            className="approve-all"
+            disabled={busy || !rows.length}
+            onClick={() => {
+              if (!leaveEditor()) return;
+              selectBulk(rows);
+              includeQuestions(true);
+              setMessage("");
+              setUndo(null);
+              top();
+            }}
+          >
+            <Check size={14} />
+            전체 결재
+          </button>
+        )}
       </header>
       <div className="review-filters">
         {filters.map(([key, label]) => (
           <button
             key={key}
+            disabled={busy}
             aria-pressed={filter === key}
             onClick={() => {
               if (!leaveEditor()) return;
+              selectBulk(null);
               setFilter(key);
               setMessage("");
               setUndo(null);
@@ -211,6 +261,46 @@ export function ReviewDesk({
           </button>
         ))}
       </div>
+      {selection && (
+        <section className="bulk-check" aria-label="전체 결재 확인">
+          <strong>미확인 {selection.length}건을 확인 완료로 옮길까요?</strong>
+          {frozenQuestions > 0 && (
+            <label>
+              <input
+                type="checkbox"
+                checked={withQuestions}
+                disabled={busy}
+                onChange={(e) => includeQuestions(e.target.checked)}
+              />
+              답변 확인 {frozenQuestions}건도 포함
+            </label>
+          )}
+          <small>지금부터 들어오는 작업은 미확인으로 남습니다.</small>
+          <div>
+            <button disabled={busy} onClick={() => selectBulk(null)}>
+              취소
+            </button>
+            <button
+              className="approve-all"
+              disabled={busy || !picked.length}
+              onClick={() => void applyBulk()}
+            >
+              {busy ? "처리 중" : picked.length + "건 결재"}
+            </button>
+          </div>
+        </section>
+      )}
+      {!selection &&
+        lastBulk.length > 0 &&
+        (filter === "pending" || filter === "approved") && (
+          <div className="decision-feedback bulk-result" role="status">
+            <span>{lastBulk.length}건을 전체 결재했어요.</span>
+            <button disabled={busy} onClick={() => void applyBulk(true)}>
+              <Undo2 size={12} />
+              전체 결재 취소
+            </button>
+          </div>
+        )}
       {message && (
         <div role="status" className="decision-feedback">
           <span>{message}</span>
@@ -218,12 +308,15 @@ export function ReviewDesk({
             <button
               disabled={busy}
               onClick={async () => {
+                setBusy(true);
                 try {
                   await update(undo, undo.state, undo.note);
                   setUndo(null);
                   say("직전 처리를 되돌렸어요.");
                 } catch (e) {
                   say(String(e));
+                } finally {
+                  setBusy(false);
                 }
               }}
             >
@@ -248,175 +341,178 @@ export function ReviewDesk({
           </p>
         </div>
       )}
-      {rows.map((row) => {
-        const inEdit = editing === row.key;
-        return (
-          <article
-            className={
-              "slip" +
-              (row.question && filter === "pending" ? " attention" : "")
-            }
-            key={row.key}
-          >
-            <header>
-              <Avatar
-                id={row.providerId}
-                dots={settings.showMascots}
-                size={24}
-              />
-              <b>{nickname(row.providerId, settings)}</b>
-              {row.question && (
-                <span
-                  className="question"
-                  title="답변 끝 문구를 바탕으로 추정했습니다."
-                >
-                  <MessageCircle size={11} />
-                  답변 확인
-                </span>
-              )}
-              <time>{shortTime(row.completedAt, now)}</time>
-            </header>
-            <h3>{row.sessionName}</h3>
-            <div className="slip-context">
-              <span>{row.project || "작업 기록"}</span>
-              <SessionAction
-                sessionId={row.sessionId}
-                title={row.sessionName}
-                report={say}
-              />
-            </div>
-            {row.files.map((path, index) => (
-              <button
-                className="result-link"
-                key={path}
-                title={path}
-                onClick={() =>
-                  void openWork(row.sessionId, row.key, index).catch((e) =>
-                    say(String(e)),
-                  )
-                }
-              >
-                <FileText size={14} />
-                <span>{path.split(/[\\/]/).at(-1)}</span>
-                <FolderOpen size={14} />
-              </button>
-            ))}
-            {row.note && !inEdit && <p className="saved-note">{row.note}</p>}
-            {inEdit ? (
-              <div className="write-note">
-                <label>
-                  수정 요청 내용
-                  <textarea
-                    autoFocus
-                    placeholder="수정할 곳과 원하는 내용을 적어 주세요."
-                    value={draft}
-                    onChange={(e) => {
-                      change(e.target.value);
-                      stash(row.key, e.target.value);
-                    }}
-                    maxLength={1200}
-                  />
-                </label>
-                <small>
-                  메모는 이 PC에 저장됩니다. 복사한 문구는 원래 세션에서 직접
-                  보내 주세요.
-                </small>
-                <div>
-                  <button
-                    onClick={() => {
-                      stash(row.key);
-                      edit("");
-                    }}
+      {!selection &&
+        rows.map((row) => {
+          const inEdit = editing === row.key;
+          return (
+            <article
+              className={
+                "slip" +
+                (row.question && filter === "pending" ? " attention" : "")
+              }
+              key={row.key}
+            >
+              <header>
+                <Avatar
+                  id={row.providerId}
+                  dots={settings.showMascots}
+                  size={24}
+                />
+                <b>{nickname(row.providerId, settings)}</b>
+                {row.question && (
+                  <span
+                    className="question"
+                    title="답변 끝 문구를 바탕으로 추정했습니다."
                   >
-                    취소
-                  </button>
-                  <button
-                    disabled={!draft.trim() || busy}
-                    onClick={() => void move(row, "revision", draft.trim())}
-                  >
-                    메모 저장
-                  </button>
-                  <button
-                    className="primary"
-                    disabled={!draft.trim() || busy}
-                    onClick={async () => {
-                      const note = draft.trim();
-                      try {
-                        if (isTauriRuntime())
-                          await navigator.clipboard.writeText(note);
-                        if (!(await move(row, "revision", note))) return;
-                        if (!isTauriRuntime()) {
-                          say(
-                            "예시 메모를 저장했어요. 실제 복사와 전송은 하지 않습니다.",
-                          );
-                          return;
-                        }
-                        say("수정 문구를 복사했어요. 세션에 붙여 넣어 주세요.");
-                        if (directSession(row.sessionId))
-                          await openWork(row.sessionId);
-                      } catch (e) {
-                        say(String(e));
-                      }
-                    }}
-                  >
-                    <Copy size={12} />
-                    {directSession(row.sessionId)
-                      ? "복사 후 세션 열기"
-                      : "복사 후 저장"}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="slip-actions">
-                {filter !== "approved" && (
-                  <button
-                    disabled={busy}
-                    className="approve"
-                    onClick={() => void move(row, "approved")}
-                  >
-                    <Check size={14} />
-                    확인 완료
-                  </button>
+                    <MessageCircle size={11} />
+                    답변 확인
+                  </span>
                 )}
+                <time>{shortTime(row.completedAt, now)}</time>
+              </header>
+              <h3>{row.sessionName}</h3>
+              <div className="slip-context">
+                <span>{row.project || "작업 기록"}</span>
+                <SessionAction
+                  sessionId={row.sessionId}
+                  title={row.sessionName}
+                  report={say}
+                />
+              </div>
+              {row.files.map((path, index) => (
                 <button
-                  disabled={busy}
-                  onClick={() => {
-                    if (!leaveEditor()) return;
-                    change(draftFor(row));
-                    edit(row.key);
-                    setUndo(null);
-                    setMessage("");
-                  }}
+                  className="result-link"
+                  key={path}
+                  title={path}
+                  onClick={() =>
+                    void openWork(row.sessionId, row.key, index).catch((e) =>
+                      say(String(e)),
+                    )
+                  }
                 >
-                  <PenLine size={12} />
-                  {drafts.current[row.key]
-                    ? "이어서 쓰기"
-                    : row.note
-                      ? "메모 편집"
-                      : "수정 요청"}
+                  <FileText size={14} />
+                  <span>{path.split(/[\\/]/).at(-1)}</span>
+                  <FolderOpen size={14} />
                 </button>
-                {filter === "pending" ? (
+              ))}
+              {row.note && !inEdit && <p className="saved-note">{row.note}</p>}
+              {inEdit ? (
+                <div className="write-note">
+                  <label>
+                    수정 요청 내용
+                    <textarea
+                      autoFocus
+                      placeholder="수정할 곳과 원하는 내용을 적어 주세요."
+                      value={draft}
+                      onChange={(e) => {
+                        change(e.target.value);
+                        stash(row.key, e.target.value);
+                      }}
+                      maxLength={1200}
+                    />
+                  </label>
+                  <small>
+                    메모는 이 PC에 저장됩니다. 복사한 문구는 원래 세션에서 직접
+                    보내 주세요.
+                  </small>
+                  <div>
+                    <button
+                      onClick={() => {
+                        stash(row.key);
+                        edit("");
+                      }}
+                    >
+                      취소
+                    </button>
+                    <button
+                      disabled={!draft.trim() || busy}
+                      onClick={() => void move(row, "revision", draft.trim())}
+                    >
+                      메모 저장
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={!draft.trim() || busy}
+                      onClick={async () => {
+                        const note = draft.trim();
+                        try {
+                          if (isTauriRuntime())
+                            await navigator.clipboard.writeText(note);
+                          if (!(await move(row, "revision", note))) return;
+                          if (!isTauriRuntime()) {
+                            say(
+                              "예시 메모를 저장했어요. 실제 복사와 전송은 하지 않습니다.",
+                            );
+                            return;
+                          }
+                          say(
+                            "수정 문구를 복사했어요. 세션에 붙여 넣어 주세요.",
+                          );
+                          if (directSession(row.sessionId))
+                            await openWork(row.sessionId);
+                        } catch (e) {
+                          say(String(e));
+                        }
+                      }}
+                    >
+                      <Copy size={12} />
+                      {directSession(row.sessionId)
+                        ? "복사 후 세션 열기"
+                        : "복사 후 저장"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="slip-actions">
+                  {filter !== "approved" && (
+                    <button
+                      disabled={busy}
+                      className="approve"
+                      onClick={() => void move(row, "approved")}
+                    >
+                      <Check size={14} />
+                      확인 완료
+                    </button>
+                  )}
                   <button
                     disabled={busy}
-                    onClick={() => void move(row, "later")}
+                    onClick={() => {
+                      if (!leaveEditor()) return;
+                      change(draftFor(row));
+                      edit(row.key);
+                      setUndo(null);
+                      setMessage("");
+                    }}
                   >
-                    <Clock3 size={13} />
-                    나중에
+                    <PenLine size={12} />
+                    {drafts.current[row.key]
+                      ? "이어서 쓰기"
+                      : row.note
+                        ? "메모 편집"
+                        : "수정 요청"}
                   </button>
-                ) : (
-                  <button
-                    disabled={busy}
-                    onClick={() => void move(row, "pending")}
-                  >
-                    <Undo2 size={13} />
-                    미확인으로
-                  </button>
-                )}
-              </div>
-            )}
-          </article>
-        );
-      })}
+                  {filter === "pending" ? (
+                    <button
+                      disabled={busy}
+                      onClick={() => void move(row, "later")}
+                    >
+                      <Clock3 size={13} />
+                      나중에
+                    </button>
+                  ) : (
+                    <button
+                      disabled={busy}
+                      onClick={() => void move(row, "pending")}
+                    >
+                      <Undo2 size={13} />
+                      미확인으로
+                    </button>
+                  )}
+                </div>
+              )}
+            </article>
+          );
+        })}
       {automated.length > 0 && (
         <details className="legacy-runs">
           <summary>기존 자동 실행 기록 {automated.length}건</summary>

@@ -37,6 +37,7 @@ export function useInbox(
 ) {
   const native = isTauriRuntime();
   const [all, setAll] = useState<Slip[]>(() => (native ? [] : sampleInbox()));
+  const [lastBulk, setLastBulk] = useState<string[]>([]);
   const enabled = ready && settings.showLiveActivity;
   const listKey = JSON.stringify(settings.enabledProviders);
   useEffect(() => {
@@ -90,8 +91,38 @@ export function useInbox(
           r.key === item.key ? { ...r, state: decision, note } : r,
         ),
       );
+    setLastBulk((prev) => prev.filter((key) => key !== item.key));
   }
+  async function bulk(keys: string[], undo = false) {
+    if (!keys.length) return;
+    if (native) {
+      const next = await invoke<Slip[]>("decide_bulk", { keys, undo });
+      setAll(next);
+    } else {
+      const target = new Set(keys);
+      setAll((prev) =>
+        prev.map((row) =>
+          target.has(row.key) &&
+          !row.automatic &&
+          row.state === (undo ? "approved" : "pending")
+            ? {
+                ...row,
+                state: undo ? ("pending" as const) : ("approved" as const),
+              }
+            : row,
+        ),
+      );
+    }
+    setLastBulk(undo ? [] : keys);
+  }
+  const approvedKeys = new Set(
+    items
+      .filter((r) => !r.automatic && r.state === "approved")
+      .map((r) => r.key),
+  );
   return {
+    bulk,
+    lastBulk: lastBulk.filter((key) => approvedKeys.has(key)),
     items: items.filter((r) => !r.automatic),
     automated: items.filter((r) => r.automatic),
     update,

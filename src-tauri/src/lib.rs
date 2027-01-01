@@ -1155,6 +1155,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             desk::get_inbox,
             desk::decide,
+            desk::decide_bulk,
             desk::open_work,
             fetch_all_usage,
             refresh_provider_token,

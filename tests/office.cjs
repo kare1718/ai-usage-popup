@@ -347,6 +347,10 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
     assert.equal(await docked.locator(".mail-count").innerText(), "1");
     assert.equal(await docked.locator(".slip").count(), 1);
     assert.equal(await docked.locator(".legacy-runs>div").count(), 1);
+    await docked.locator(".approve-all").click();
+    assert.match(await docked.locator(".bulk-check").innerText(), /미확인 1건/);
+    await snap(docked, "bulk-confirm");
+    await docked.locator(".bulk-check button").first().click();
     await docked.locator(".review-filters button").nth(1).click();
     await docked
       .getByRole("button", { name: "수정 요청", exact: true })
@@ -403,6 +407,29 @@ const executablePath = process.env.OFFICE_TEST_CHROMIUM || undefined;
     await sample.locator(".mail-strip").click();
     assert.equal(await sample.locator(".slip").count(), 3);
     assert.equal(await sample.locator(".slip.attention").count(), 1);
+    const batch = sample.getByRole("button", {
+      name: "전체 결재",
+      exact: true,
+    });
+    await batch.click();
+    await sample.locator(".bulk-check button").first().click();
+    assert.equal(await sample.locator(".slip").count(), 3);
+    await batch.click();
+    await sample.locator(".bulk-check input").uncheck();
+    await sample.getByRole("button", { name: "2건 결재" }).click();
+    assert.equal(await sample.locator(".slip").count(), 1);
+    assert.equal(await sample.locator(".slip.attention").count(), 1);
+    await sample.getByRole("button", { name: "전체 결재 취소" }).click();
+    assert.equal(await sample.locator(".slip").count(), 3);
+    await batch.click();
+    await sample.getByRole("button", { name: "3건 결재" }).click();
+    assert.equal(await sample.locator(".slip").count(), 0);
+    await sample.locator(".review-filters button").last().click();
+    assert.equal(await sample.locator(".slip").count(), 4);
+    await sample.getByRole("button", { name: "전체 결재 취소" }).click();
+    assert.equal(await sample.locator(".slip").count(), 1);
+    await sample.locator(".review-filters button").first().click();
+    assert.equal(await sample.locator(".slip").count(), 3);
     await sample.locator(".slip-actions .approve").first().click();
     assert.equal(await sample.locator(".slip").count(), 2);
     await sample.locator(".decision-feedback button").click();

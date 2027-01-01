@@ -33,6 +33,7 @@ pub struct Slip {
 #[derive(Default)]
 pub struct Inbox {
     rows: Vec<Slip>,
+    last_bulk: HashSet<String>,
     automated: Option<HashSet<String>>,
     sessions: HashMap<String, Option<String>>,
     failed: bool,
@@ -96,6 +97,45 @@ impl Inbox {
             })
             .collect()
     }
+    // Validate the snapshot shown at confirmation time before doing a single write.
+    fn bulk_rows(
+        &self,
+        settings: &AppSettings,
+        keys: &[String],
+        undo: bool,
+    ) -> Result<Vec<Slip>, String> {
+        let mut wanted: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        if wanted.is_empty() || wanted.len() != keys.len() || !settings.show_live_activity {
+            return Err("결재할 항목을 확인하세요.".into());
+        }
+        let (from, to) = if undo {
+            ("approved", "pending")
+        } else {
+            ("pending", "approved")
+        };
+        let mut rows = self.rows.clone();
+        for row in &mut rows {
+            if !wanted.remove(row.key.as_str()) {
+                continue;
+            }
+            if row.state != from
+                || row.automatic
+                || !settings.enabled_providers.includes(&row.provider_id)
+                || self
+                    .automated
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&row.session_id))
+                || (undo && !self.last_bulk.contains(&row.key))
+            {
+                return Err("처리 상태가 바뀌었습니다. 결재함을 다시 확인하세요.".into());
+            }
+            row.state = to.into();
+        }
+        if !wanted.is_empty() {
+            return Err("목록이 바뀌었습니다. 결재함을 다시 확인하세요.".into());
+        }
+        Ok(rows)
+    }
     fn merge(&self, arrivals: Vec<Slip>, settings: &AppSettings) -> Option<Vec<Slip>> {
         let mut known: HashSet<_> = self.rows.iter().map(|s| s.key.clone()).collect();
         let mut new: Vec<_> = arrivals
@@ -114,7 +154,11 @@ impl Inbox {
         new.extend(
             self.rows
                 .iter()
-                .filter(|r| r.state != "approved" || r.completed_at >= cutoff)
+                .filter(|r| {
+                    r.state != "approved"
+                        || r.completed_at >= cutoff
+                        || self.last_bulk.contains(&r.key)
+                })
                 .cloned(),
         );
         new.sort_by(|a, b| b.completed_at.cmp(&a.completed_at));
@@ -499,6 +543,31 @@ pub fn decide(
     row.state = decision;
     row.note = note;
     inbox.commit(rows)?;
+    inbox.last_bulk.remove(&key);
+    let list = inbox.filtered(&s);
+    let _ = app.emit("office:inbox", &list);
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn decide_bulk(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+    undo: bool,
+) -> Result<Vec<Slip>, String> {
+    let s = state.settings.lock().map_err(|_| "설정 읽기 실패")?;
+    let mut inbox = state.inbox.lock().map_err(|_| "결재함 읽기 실패")?;
+    if s.show_live_activity && s.enabled_providers.codex && inbox.automated.is_none() {
+        inbox.automated = Some(existing_jobs(&inbox.rows));
+    }
+    let rows = inbox.bulk_rows(&s, &keys, undo)?;
+    inbox.commit(rows)?;
+    if undo {
+        inbox.last_bulk.clear();
+    } else {
+        inbox.last_bulk = keys.into_iter().collect();
+    }
     let list = inbox.filtered(&s);
     let _ = app.emit("office:inbox", &list);
     Ok(list)
@@ -685,6 +754,59 @@ mod tests {
         assert_eq!(inbox.rows[0].state, "later");
         settings.enabled_providers.codex = false;
         assert!(inbox.filtered(&settings).is_empty());
+    }
+    #[test]
+    fn bulk_only_changes_frozen_pending_rows_and_can_undo_once() {
+        let mut settings = AppSettings::default();
+        settings.enabled_providers.gemini = false;
+        let mut inbox = Inbox::default();
+        let mut b = Batch::default();
+        b.collect(
+            "codex",
+            "session",
+            "시안",
+            &None,
+            &log("turn", "확인해 주세요."),
+            "",
+        );
+        let mut base = b.slips.pop().unwrap();
+        base.note = "저장 메모".into();
+        for (key, state) in [
+            ("first", "pending"),
+            ("second", "pending"),
+            ("old", "approved"),
+            ("later", "later"),
+            ("draft", "revision"),
+            ("new", "pending"),
+            ("auto", "pending"),
+            ("off", "pending"),
+        ] {
+            let mut row = base.clone();
+            row.key = key.into();
+            row.state = state.into();
+            row.session_id = key.into();
+            if key == "off" {
+                row.provider_id = "gemini".into();
+            }
+            inbox.rows.push(row);
+        }
+        inbox.automated = Some(HashSet::from(["auto".to_string()]));
+        let before = inbox.rows.clone();
+        let keys = vec!["first".into(), "second".into()];
+        for bad in ["later", "draft", "auto", "old", "off", "missing", "first"] {
+            assert!(inbox
+                .bulk_rows(&settings, &["first".into(), bad.into()], false)
+                .is_err());
+            assert_eq!(inbox.rows, before);
+        }
+        inbox.rows = inbox.bulk_rows(&settings, &keys, false).unwrap();
+        inbox.last_bulk = keys.iter().cloned().collect();
+        assert_eq!(&inbox.rows[2..], &before[2..]);
+        assert_eq!(inbox.rows[0].state, "approved");
+        assert_eq!(inbox.rows[1].note, "저장 메모");
+        assert!(inbox.bulk_rows(&settings, &["old".into()], true).is_err());
+        assert_eq!(inbox.bulk_rows(&settings, &keys, true).unwrap(), before);
+        assert!(inbox.bulk_rows(&settings, &keys, false).is_err());
     }
     #[test]
     fn only_finished_claude_text() {
